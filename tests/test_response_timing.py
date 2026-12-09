@@ -436,7 +436,7 @@ class TaskIntegrationTests(unittest.TestCase):
                 historical = [r for r in combined if r["participant_id"] == "1"]
                 self.assertEqual([float(r["rt_s"]) for r in historical], [r["rt_s"] for r in old_rows])
                 self.assertTrue(all(r[k] in ("", "NA") for r in historical for k in rt.AUDIT_FIELDS))
-                corrected = sorted((r for r in combined if r["participant_id"] == "84"), key=lambda r: int(r["trial"]))
+                corrected = sorted((r for r in combined if r["participant_id"] == "83b"), key=lambda r: int(r["trial"]))
                 self.assertEqual(len(corrected), 3)
                 for index, actual in enumerate(corrected[:2]):
                     self.assertEqual(actual["source_participant_id"], "83")
@@ -457,8 +457,8 @@ class TaskIntegrationTests(unittest.TestCase):
             for filename in ("data_virus_postblock_all.csv", "data_virus_sliders_all.csv"):
                 with (dest / filename).open() as f:
                     matched = list(csv.DictReader(f))
-                self.assertEqual({r["participant_id"] for r in matched}, {"1", "84"})
-                corrected = next(r for r in matched if r["participant_id"] == "84")
+                self.assertEqual({r["participant_id"] for r in matched}, {"1", "83b"})
+                corrected = next(r for r in matched if r["participant_id"] == "83b")
                 self.assertEqual(corrected["source_participant_id"], "83")
                 self.assertEqual(corrected["run_timestamp"], "20261015_130522")
             for filename in ("input_manifest.csv", "source_checksums.csv"):
