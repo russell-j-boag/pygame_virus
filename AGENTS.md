@@ -20,4 +20,6 @@
 - Trials use the native Psychtoolbox queue (`ptb_queue_flip_v1`, `python/response_timing.py`). The queue starts before trial preparation. Onset is marked immediately after the first stimulus flip.
 - The run border on trial frames is drawn inside `draw_trial_frame()` before that flip.
 - QUEST+ updates and next-stimulus selection run after the response window closes.
-- Keep `present_trial()` and the timing tests intact when changing the design.
+- The task window is a vsync-locked SCALED window, created once and verified by `python/display_timing.py`. The task stops if vsync cannot be verified, unless `--allow-no-vsync` is given (development only). Never open real windows in tests: use `SDL_VIDEODRIVER=dummy` and the fake clocks in `tests/fake_timing.py`.
+- Dot motion runs on a fixed 120 Hz step clock (`MOTION_STEP_HZ`, `motion_steps_due`), not once per frame.
+- Keep `present_trial()` and the timing tests intact when changing the design. After changing the task or the output, also run `python tests/simulate_sessions.py --pilot` (simulated participants -> collation -> `tests/validate_collated_data.R` -> `analysis/` checks).

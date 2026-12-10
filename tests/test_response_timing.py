@@ -353,7 +353,7 @@ class TaskIntegrationTests(unittest.TestCase):
     def test_timeout_and_pre_deadline_response_retrieved_after_deadline(self):
         row, _ = self.run_trial(FakeTiming(stall=.05), cfg_changes={"TRIAL_DEADLINE_MS": 25})
         self.assertEqual(row["response"], "TIMEOUT")
-        self.assertIsNone(row["correct"])
+        self.assertIs(row["correct"], False)   # timeouts count as incorrect
         self.assertIsNone(row["rt_s"])
         timing = FakeTiming([event("D", 1000.0319)], stall=.05)
         row, _ = self.run_trial(timing, cfg_changes={"TRIAL_DEADLINE_MS": 25})
@@ -396,8 +396,9 @@ class TaskIntegrationTests(unittest.TestCase):
                     if offset < 0:
                         self.assertAlmostEqual(row["rt_s"], duration + offset, places=11)
                     else:
-                        for field in ("rt_s", "response_timestamp_s", "response_readout_delay_s", "correct"):
+                        for field in ("rt_s", "response_timestamp_s", "response_readout_delay_s"):
                             self.assertIsNone(row[field])
+                        self.assertIs(row["correct"], False)
 
     def test_queue_is_active_during_preparation_and_first_flip(self):
         timing = FakeTiming([event("D", 1000.15)])
@@ -596,6 +597,10 @@ class BlockAndSessionTests(unittest.TestCase):
     def run_session(self, workdir, argv, pid=5, run_ts="20270301_100000"):
         """run_experiment() for a pilot session with screens stubbed out."""
         args = task.parse_cli_args(argv)
+        def fake_display(allow_no_vsync=False):
+            info = task.display_timing.DisplayInfo(task.display_timing.SYNC_DUMMY, driver="dummy")
+            task.set_display_info(info)
+            return pygame.Surface((1280, 720)), info
         timing = ObserverTiming(task.key_mapping_for_participant(pid), seed=pid)
         intros = []
         def intro(screen, clock, fonts, cfg, *keys):
@@ -610,7 +615,7 @@ class BlockAndSessionTests(unittest.TestCase):
                     stack.enter_context(patch.object(task, name, value, create=True))
                 for name, value in (
                     ("run_ts", run_ts),
-                    ("create_display_surface", lambda: pygame.Surface((1280, 720))),
+                    ("create_display_surface", fake_display),
                     ("initialize_ui_metrics", lambda screen: None),
                     ("load_ui_fonts", lambda: dict.fromkeys(("title", "body", "body_bold", "small", "aid_label", "aid"))),
                     ("run_participant_number_screen", lambda *a: {"participant": pid}),
@@ -672,6 +677,11 @@ class BlockAndSessionTests(unittest.TestCase):
             self.assertEqual({r["calibration_source"] for r in resumed}, {"file"})
             self.assertEqual({float(r["delta_easy"]) for r in resumed}, {float(pf["delta_easy"])})
             self.assertEqual({r["block_idx"] for r in resumed}, {"15"})
+            # ... and continues the session's global_trial numbering.
+            self.assertEqual([int(r["global_trial"]) for r in resumed],
+                             list(range(len(rows) - pilot["MANUAL_N_TRIALS"] + 1, len(rows) + 1)))
+            self.assertEqual([int(r["global_trial"]) for r in rows], list(range(1, len(rows) + 1)))
+            self.assertTrue((out / f"results_p005_{ts2}_DISPLAY_CHECK.csv").exists())
 
             if not shutil.which("Rscript"):
                 self.skipTest("Rscript required for collation")
@@ -696,14 +706,17 @@ class BlockAndSessionTests(unittest.TestCase):
             counts = {}
             for name in ("data_complementarity.csv", "data_complementarity_sliders_all.csv",
                          "data_complementarity_postrun_all.csv", "data_complementarity_calibration.csv",
-                         "input_manifest.csv", "source_checksums.csv"):
+                         "data_complementarity_display_checks.csv", "input_manifest.csv", "source_checksums.csv"):
                 with (dest / name).open() as f:
                     counts[name] = len(list(csv.DictReader(f)))
             self.assertEqual(counts["data_complementarity.csv"], len(rows))
             self.assertEqual(counts["data_complementarity_sliders_all.csv"], 3 + 12 * 2)
             self.assertEqual(counts["data_complementarity_postrun_all.csv"], 12 * len(task.QUESTION_ITEMS))
             self.assertEqual(counts["data_complementarity_calibration.csv"], 1)
-            self.assertEqual(counts["input_manifest.csv"], 4)
+            self.assertEqual(counts["input_manifest.csv"], 5)
+            self.assertEqual(counts["data_complementarity_display_checks.csv"], 1)
+            self.assertEqual({r["display_sync"] for r in collated}, {"dummy_driver"})
+            self.assertEqual({r["correct"] for r in collated} | {"TRUE", "FALSE"}, {"TRUE", "FALSE"})
             with (dest / "input_manifest.csv").open() as f:
                 for record in csv.DictReader(f):
                     self.assertEqual(record["md5"], hashlib.md5(Path(record["path"]).read_bytes()).hexdigest())

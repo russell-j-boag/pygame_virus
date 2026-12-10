@@ -24,9 +24,11 @@ import time
 if __package__:
     from .response_timing import AUDIT_FIELDS, PsychtoolboxKeyboard, TimingError
     from . import questplus_np
+    from . import display_timing
 else:
     from response_timing import AUDIT_FIELDS, PsychtoolboxKeyboard, TimingError
     import questplus_np
+    import display_timing
 from datetime import datetime
 from typing import Any, Dict
 
@@ -66,7 +68,7 @@ DIFFICULTY_LEVELS = ("hard", "easy")
 CALIBRATION_WARMUP_TRIALS = 20     # easy practice trials, excluded from the fit
 CALIBRATION_FIT_TRIALS = 400       # QUEST+ trials used for the fit
 CALIBRATION_WARMUP_DELTA_RANGE = (0.20, 0.08)   # descending easy deltas during warm-up
-QP_SELECTION = "min_entropy"       # "min_entropy" (QUEST+ default) or "target_variance"
+QP_SELECTION = "target_variance"   # chosen by calibration_sim ("min_entropy" = QUEST+ default)
 QP_N_BEST = 3                      # random choice among the n best stimuli
 QP_PRIOR_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibration_prior.json")
 
@@ -458,9 +460,22 @@ def build_blocks_for_participant(participant_id: int, blocks_template=None, pilo
 # -----------------------------
 # Config
 # -----------------------------
-FPS = 120
-FULLSCREEN = True          # set False if you ever want windowed testing
-USE_DESKTOP_RES = True     # True = use current display resolution
+FPS = 120                  # frame-rate cap when vsync is unavailable (dummy driver / override)
+FULLSCREEN = True          # set False if you ever want windowed testing (window = BASE_W x BASE_H)
+
+# Display sync (python/display_timing.py). The task window is created with
+# vsync and verified at start-up; trial frames are then paced by the display
+# refresh (flip blocks until vertical blank), not by clock.tick().
+DISPLAY_INFO = display_timing.DisplayInfo(display_timing.SYNC_UNINITIALISED)
+FRAME_RATE_CAP = FPS       # 0 (no cap) once vsync is verified
+
+# Dot motion runs on a fixed 120 Hz step clock, independent of the refresh
+# rate: all prior virus studies ran update_dots() once per frame at FPS = 120
+# (no vsync), and the motion constants below are per step. With vsync on a
+# 60 Hz lab monitor each frame advances 2 steps (144 Hz: 0-1 steps), so dot
+# speed and wander match the earlier studies on any monitor.
+MOTION_STEP_HZ = 120
+MAX_MOTION_STEPS_PER_FRAME = 8   # after a long stall, drop steps rather than jump
 
 # -----------------------------
 # UI scaling
@@ -2965,6 +2980,12 @@ def parse_cli_args(argv=None):
         help="Short end-to-end session (60 calibration, 20-trial manual blocks, 10-trial runs); "
              f"output files are suffixed {PILOT_SUFFIX}.",
     )
+    parser.add_argument(
+        "--allow-no-vsync",
+        action="store_true",
+        help="DEVELOPMENT ONLY: continue if vsync cannot be verified (recorded as display_sync="
+             "'unverified_override'). Never use for data collection.",
+    )
     args = parser.parse_args(argv)
 
     for attr in ("block", "start_block"):
@@ -2979,6 +3000,16 @@ def parse_cli_args(argv=None):
     return args
   
 
+def session_trial_offset(participant_id: int, block_name, pilot=False):
+    """Number of designed session trials before ``block_name`` (for global_trial)."""
+    total = 0
+    for block in build_blocks_for_participant(participant_id, pilot=pilot):
+        if block["name"] == block_name:
+            return total
+        total += int(block["N_TRIALS"])
+    raise ValueError(f"Unknown block {block_name}")
+
+
 def select_session_blocks(participant_id: int, block=None, start_block=None, pilot=False):
     """The participant's session, optionally one block or from a resume point."""
     blocks = build_blocks_for_participant(participant_id, pilot=pilot)
@@ -2990,11 +3021,44 @@ def select_session_blocks(participant_id: int, block=None, start_block=None, pil
     return blocks
 
 
-def create_display_surface():
-    flags = pygame.FULLSCREEN if FULLSCREEN else 0
-    if FULLSCREEN and USE_DESKTOP_RES:
-        return pygame.display.set_mode((0, 0), flags)
-    return pygame.display.set_mode((BASE_W, BASE_H))
+def set_display_info(info):
+    """Record the launch's display sync; trial frames are uncapped once vsync is verified."""
+    global DISPLAY_INFO, FRAME_RATE_CAP
+    DISPLAY_INFO = info
+    FRAME_RATE_CAP = 0 if info.sync_mode == display_timing.SYNC_VERIFIED else FPS
+
+
+def create_display_surface(allow_no_vsync=False):
+    """
+    Create the task window once: vsync-locked SCALED window at the desktop size
+    (fullscreen) or BASE_W x BASE_H (windowed), verified before the session
+    starts. Raises display_timing.DisplayTimingError if vsync cannot be
+    verified, unless allow_no_vsync (development only; recorded in the data).
+    """
+    screen, info = display_timing.create_task_display(
+        fullscreen=FULLSCREEN,
+        windowed_size=(BASE_W, BASE_H),
+        allow_no_vsync=allow_no_vsync,
+    )
+    set_display_info(info)
+    return screen, info
+
+
+def display_trial_fields():
+    return {
+        "display_sync": DISPLAY_INFO.sync_mode,
+        "display_refresh_hz": DISPLAY_INFO.refresh_hz,
+    }
+
+
+def write_display_check(output_dir, participant_id, run_timestamp, info=None):
+    """One row per launch: results_pNNN_<ts>_DISPLAY_CHECK.csv."""
+    info = DISPLAY_INFO if info is None else info
+    os.makedirs(output_dir, exist_ok=True)
+    path = os.path.join(output_dir, f"results_p{participant_id:03d}_{run_timestamp}_DISPLAY_CHECK.csv")
+    write_csv_rows(path, [{"participant_id": participant_id, "run_timestamp": run_timestamp, **info.as_row()}])
+    print(f"[DISPLAY] Check saved to: {path}")
+    return path
 
 
 def initialize_ui_metrics(screen):
@@ -3301,10 +3365,15 @@ def build_trial_row(participant_id, run_timestamp, keymap, block_name, block_idx
         "aid_onset_ms": AID_ONSET_MS,
         "aid_onset_ms_rel": trial_data["aid_onset_ms_rel"],
         "response": response,
-        "correct": trial_data["correct"] if response in ("BLACK", "WHITE") else None,
+        # Timeouts count as incorrect (rt_s is NA for them).
+        "correct": response == trial_data["stimulus"],
         "feedback": feedback_msg if block_cfg["TRIAL_FEEDBACK_ON"] else None,
         "rt_s": trial_data["rt_s"],
         **{field: trial_data[field] for field in AUDIT_FIELDS},
+        **display_trial_fields(),
+        "n_late_flips": trial_data["n_late_flips"],
+        "max_flip_interval_s": trial_data["max_flip_interval_s"],
+        "n_motion_steps": trial_data["n_motion_steps"],
     }
 
 
@@ -3335,6 +3404,17 @@ def maybe_show_feedback(screen, clock, fonts, response, correct, feedback_on):
         min_show_ms=250,
     )
     return feedback_msg
+
+
+def motion_steps_due(elapsed_s, steps_done):
+    """
+    Motion steps to run before drawing the frame at ``elapsed_s`` after onset:
+    the fixed MOTION_STEP_HZ step clock (step 0 is drawn at onset), capped at
+    MAX_MOTION_STEPS_PER_FRAME so a stall never makes the dots jump.
+    """
+    # (+1e-6 step absorbs float error in vblank-locked timestamps.)
+    due = int(math.floor(max(0.0, elapsed_s) * MOTION_STEP_HZ + 1e-6)) + 1
+    return max(0, min(due - steps_done, MAX_MOTION_STEPS_PER_FRAME))
 
 
 def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, block_state,
@@ -3399,9 +3479,15 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
         pygame.display.flip()
 
     handle_control_events()
-    update_dots(dots, center, DISH_RADIUS)
+    update_dots(dots, center, DISH_RADIUS)       # motion step 0 (the onset frame)
     draw_frame(trial_deadline_ms)
+    # With vsync the flip returns at the vertical blank, so this is the frame's
+    # refresh time (plus constant, unmeasured display latency).
     responses.mark_onset(timing.now(), trial_deadline_s_for_block(block_cfg))
+    frame_period_s = display_timing.nominal_period_s(DISPLAY_INFO, FPS)
+    flips = display_timing.FlipStats(frame_period_s)
+    flips.record(responses.onset_s)
+    motion_steps = 1
     aid_onset_s = pre_aid_onset_perf
     if aid_visible and aid_onset_s is None:
         aid_onset_s = responses.onset_s
@@ -3416,16 +3502,23 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
         if responses.response is not None:
             break
 
-        clock.tick(FPS)  # Limits animation only; PTB acquisition is asynchronous.
+        # Paces frames only without vsync; PTB acquisition is asynchronous.
+        clock.tick(FRAME_RATE_CAP)
         now_s = timing.now()
-        elapsed_ms = (now_s - responses.onset_s) * 1000.0
+        elapsed_s = now_s - responses.onset_s
+        elapsed_ms = elapsed_s * 1000.0
         if block_cfg["AUTOMATION_ON"] and aid_onset_ms is not None and aid_onset_ms > 0:
             aid_render_payload["visible"] = elapsed_ms >= aid_onset_ms
         ms_left = None if trial_deadline_ms is None else max(0.0, trial_deadline_ms - elapsed_ms)
-        update_dots(dots, center, DISH_RADIUS)
+        # This frame appears at the next vblank, about one period from now.
+        steps = motion_steps_due(elapsed_s + frame_period_s, motion_steps)
+        for _ in range(steps):
+            update_dots(dots, center, DISH_RADIUS)
+        motion_steps += steps
         draw_frame(ms_left)
+        flips.record(timing.now())
         if aid_render_payload["visible"] and aid_onset_s is None:
-            aid_onset_s = timing.now()
+            aid_onset_s = flips.stamps[-1]
 
     return {
         "vblack_prop": vblack_prop,
@@ -3436,6 +3529,8 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
         "aid_correct": aid_correct,
         "aid_onset_ms_rel": (None if aid_onset_s is None else
                              (aid_onset_s - responses.onset_s) * 1000.0),
+        "n_motion_steps": motion_steps,
+        **flips.summary(),
         **responses.result(),
     }, delta_used
 
@@ -3683,13 +3778,16 @@ def main():
     except TimingError as exc:
         print(f"[TIMING ERROR] {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+    except display_timing.DisplayTimingError as exc:
+        print(f"[DISPLAY TIMING ERROR] {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
     finally:
         pygame.quit()
 
 
 def run_experiment(args, timing):
     pygame.display.set_caption("Virus Detection Task")
-    screen = create_display_surface()
+    screen, display_info = create_display_surface(allow_no_vsync=bool(getattr(args, "allow_no_vsync", False)))
 
     # Hide mouse cursor
     pygame.event.set_grab(True)
@@ -3722,6 +3820,7 @@ def run_experiment(args, timing):
           "(reversed)" if km["flip"] else "(standard)")
 
     blocks_to_run = choose_blocks_to_run(args, participant_id)
+    write_display_check(output_dir, participant_id, run_timestamp, display_info)
 
     # Sessions that skip CALIBRATION (restarts, single blocks) reuse the latest saved calibration.
     calibration = None
@@ -3732,7 +3831,9 @@ def run_experiment(args, timing):
     all_results = []
     all_postblock_slider_rows = []
     all_questionnaire_rows = []
-    global_trial_index = 0
+    # global_trial = position in the participant's designed session, so a
+    # resumed launch (--start-block / --block) continues the numbering.
+    global_trial_index = session_trial_offset(participant_id, blocks_to_run[0]["name"], pilot=pilot)
     first_run_shown = False
 
     for position, blk in enumerate(blocks_to_run):

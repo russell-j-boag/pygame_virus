@@ -39,10 +39,15 @@ run_instructions <- function(
 #   run_task(start_block = "RUN05")         resume after a crash (reloads the saved calibration)
 #   run_task(block = "MANUAL_POST")         one block only
 #   run_task(pilot = TRUE)                  short end-to-end pilot; files suffixed _PILOT
+#
+# The task verifies vsync at start-up and stops with a [DISPLAY TIMING ERROR]
+# if it cannot. allow_no_vsync = TRUE is for development only (recorded in the
+# data as display_sync = "unverified_override"); never use it for collection.
 run_task <- function(
     block       = NULL,
     start_block = NULL,
     pilot       = FALSE,
+    allow_no_vsync = FALSE,
     conda_env   = "r-pygame",
     script      = "python/virus_task.py",
     extra_args  = NULL
@@ -61,6 +66,7 @@ run_task <- function(
     }
   }
   stopifnot(is.logical(pilot), length(pilot) == 1)
+  stopifnot(is.logical(allow_no_vsync), length(allow_no_vsync) == 1)
 
   # Pygame script must exist
   stopifnot(file.exists(script))
@@ -80,6 +86,10 @@ run_task <- function(
   if (!is.null(block)) args <- c(args, "--block", block)
   if (!is.null(start_block)) args <- c(args, "--start-block", start_block)
   if (isTRUE(pilot)) args <- c(args, "--pilot")
+  if (isTRUE(allow_no_vsync)) {
+    warning("allow_no_vsync = TRUE: development only; data are flagged unverified_override.")
+    args <- c(args, "--allow-no-vsync")
+  }
 
   # Optional passthrough arguments
   if (!is.null(extra_args)) {

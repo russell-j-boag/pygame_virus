@@ -9,12 +9,14 @@
 #   results_pNNN_<ts>_b00_POSTBLOCK_SLIDERS_ALL.csv   percentage sliders    (required)
 #   results_pNNN_<ts>_b00_POSTBLOCK_ALL.csv           trust questionnaire   (required if the launch had aided runs)
 #   calibration_pNNN_<ts>_PF.csv                      QUEST+ fit            (required if the launch had CALIBRATION)
+#   results_pNNN_<ts>_DISPLAY_CHECK.csv               vsync check, 1 row    (required)
 #
 # A participant may have several launches (e.g. resumed with --start-block),
 # but each block may appear only once per participant: move an unwanted export
 # out of the input folder to resolve a duplicate. Pilot launches (_PILOT) are
 # skipped unless --include-pilot is given. Values are copied as text, so timing
-# precision is preserved exactly.
+# precision is preserved exactly; only the logical columns are recoded from
+# Python's True/False to TRUE/FALSE.
 
 suppressPackageStartupMessages({
   library("dplyr")
@@ -56,7 +58,17 @@ TRIAL_COLUMNS <- c(
 TIMING_COLUMNS <- c(
   "rt_timing_version", "rt_backend_version", "stimulus_onset_s",
   "response_timestamp_s", "n_ignored_pre_onset_keydowns",
-  "response_readout_delay_s"
+  "response_readout_delay_s",
+  "display_sync", "display_refresh_hz", "n_late_flips", "max_flip_interval_s", "n_motion_steps"
+)
+
+LOGICAL_COLUMNS <- c("keymap_flip", "aid_correct_planned", "aid_correct", "correct")
+
+DISPLAY_CHECK_COLUMNS <- c(
+  "participant_id", "run_timestamp", "sync_mode", "refresh_hz", "median_interval_s",
+  "sd_interval_s", "n_frames", "frac_within_tolerance", "min_interval_s", "max_interval_s",
+  "driver", "window_size", "desktop_size", "fullscreen", "allow_no_vsync",
+  "pygame_version", "sdl_version", "platform", "message"
 )
 
 TRIAL_SUMMARY_COLUMNS <- c(
@@ -80,6 +92,15 @@ SLIDER_COLUMNS <- c(
 
 read_text_csv <- function(path) {
   read_csv(path, col_types = cols(.default = col_character()), na = "", progress = FALSE)
+}
+
+recode_logicals <- function(x, path) {
+  for (column in intersect(LOGICAL_COLUMNS, names(x))) {
+    bad <- setdiff(unique(na.omit(x[[column]])), c("True", "False", "TRUE", "FALSE"))
+    if (length(bad)) stop("Unexpected ", column, " values in ", path, ": ", paste(bad, collapse = ", "), call. = FALSE)
+    x[[column]] <- toupper(x[[column]])
+  }
+  x
 }
 
 require_columns <- function(x, columns, path) {
@@ -111,6 +132,7 @@ if (!length(files)) stop("No complete trial exports found in ", INPUT_DIR, call.
 
 trials <- list()
 sliders <- list()
+display_checks <- list()
 trust <- list()
 calibration <- list()
 manifest <- list()
@@ -120,8 +142,17 @@ for (path in files) {
   require_columns(tr, c(TRIAL_COLUMNS, TIMING_COLUMNS), path)
   ids <- run_ids(tr)
   if (nrow(ids) != 1) stop("Mismatched run: ", path, call. = FALSE)
-  trials[[path]] <- tr
+  trials[[path]] <- recode_logicals(tr, path)
   manifest[[length(manifest) + 1L]] <- manifest_row("trials", ids, path, tr)
+
+  display_path <- sub("_b00_ALL\\.csv$", "_DISPLAY_CHECK.csv", path)
+  if (!file.exists(display_path)) stop("Missing same-run display check: ", display_path, call. = FALSE)
+  dc <- read_text_csv(display_path)
+  require_columns(dc, DISPLAY_CHECK_COLUMNS, display_path)
+  check_same_run(dc, ids, display_path)
+  if (nrow(dc) != 1) stop("Display check must have one row: ", display_path, call. = FALSE)
+  display_checks[[path]] <- dc
+  manifest[[length(manifest) + 1L]] <- manifest_row("display_check", ids, display_path, dc)
 
   slider_path <- sub("_ALL\\.csv$", "_POSTBLOCK_SLIDERS_ALL.csv", path)
   if (!file.exists(slider_path)) stop("Missing same-run sliders export: ", slider_path, call. = FALSE)
@@ -176,6 +207,8 @@ if (length(trust)) {
 if (length(calibration)) {
   write_csv(bind_rows(calibration), file.path(OUTPUT_DIR, "data_complementarity_calibration.csv"))
 }
+write_csv(select(bind_rows(display_checks), all_of(DISPLAY_CHECK_COLUMNS)),
+          file.path(OUTPUT_DIR, "data_complementarity_display_checks.csv"))
 write_csv(bind_rows(manifest), file.path(OUTPUT_DIR, "input_manifest.csv"))
 sources <- normalizePath(script)
 write_csv(tibble(path = sources, md5 = unname(tools::md5sum(sources))),
@@ -183,4 +216,6 @@ write_csv(tibble(path = sources, md5 = unname(tools::md5sum(sources))),
 
 message("trials: ", n_distinct(all_trials$participant_id), " participants, ", nrow(all_trials), " rows")
 message("sliders: ", nrow(bind_rows(sliders)), " rows; trust: ", nrow(bind_rows(trust)),
-        " rows; calibrations: ", length(calibration))
+        " rows; calibrations: ", length(calibration), "; display checks: ", length(display_checks))
+sync <- table(bind_rows(display_checks)$sync_mode)
+message("display sync per launch: ", paste(names(sync), sync, sep = "=", collapse = ", "))
