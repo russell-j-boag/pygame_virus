@@ -1,5 +1,10 @@
 # Codex instructions for porting high precision response timing
 
+> **Historical handoff, kept for reference.** It was written for the 2026 repositories. The
+> design rules it lists for each repository (HP/LP deadlines, `CAL_LP`, 96-participant
+> cycles, and so on) do **not** apply to `pygame_complementarity`. Use `AGENTS.md` and
+> `README.md` for this task's design. The timing contract (`ptb_queue_flip_v1`) is unchanged.
+
 Implement the asynchronous response-timing fix from `pygame_virus_dynamic_reliability` in the requested target repository. Preserve its experimental design, response semantics, and historical data. Use source keypress timestamps rather than the time a rendering frame retrieves a keypress.
 
 This handoff covers `pygame_virus`, `pygame_atclab`, `pygame_virus_time_pressure`, and `pygame_virus_aid_onset`. It was checked against their local source on 17 October 2026. Recheck the live checkout before editing; the four tasks have different timing and export contracts.

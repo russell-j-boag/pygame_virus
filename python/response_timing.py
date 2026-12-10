@@ -163,8 +163,10 @@ state is deliberately not mixed with this input stream. No keys are trapped.
             self.drain()
             self.end_trial()
             return self
-        except Exception as exc:
+        except BaseException as exc:
             self.close()
+            if not isinstance(exc, Exception):
+                raise  # Cancellation during startup must also release the queue.
             raise TimingError(f"Keyboard timing initialisation failed: {exc}. {self._help()}") from exc
 
     def __exit__(self, *exc):

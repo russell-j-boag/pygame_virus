@@ -45,7 +45,15 @@ EXAMPLE_DOTS_CACHE = None
 
 # Progress bar
 PB_W_BASE, PB_H_BASE = 224, 16
-PB_PAD_BASE          = 18
+PB_PAD_BASE          = 30   # matches virus_task.py (clear of the run border)
+
+# Run borders: must match RUN_BORDER_COLOURS / RUN_BORDER_WIDTH_BASE in virus_task.py
+RUN_BORDER_COLOURS = (
+    ("orange", (230, 159, 0)),
+    ("green", (0, 158, 115)),
+    ("purple", (204, 121, 167)),
+)
+RUN_BORDER_WIDTH_BASE = 14
 
 FONT_TITLE_BASE = 36
 FONT_BODY_BASE = 24
@@ -108,11 +116,7 @@ SLIDES = [
     },
     {
         "kind": "example_task_display",
-        "callout": "deadline_3s",
-    },
-    {
-        "kind": "example_task_display",
-        "callout": "deadline_1s",
+        "callout": "deadline_5s",
     },
     {
         "kind": "example_task_display",
@@ -148,13 +152,26 @@ SLIDES = [
         "callout": "white_example",
     },
     {
+        "kind": "run_border_swatches",
+        "title": "RUN TYPES",
+        "body": (
+            "When the automated decision aid is available, trials are grouped into short runs. "
+            "A coloured border around the screen shows which of three types of run you are in. "
+            "Each type of run always has the same border colour, and the colour stays the same "
+            "for the whole run. The three border colours are:"
+        ),
+    },
+    {
+        "kind": "example_task_display",
+        "callout": "border",
+    },
+    {
         "kind": "text",
         "title": "PERFORMANCE", 
         "body": (
             "We will keep an ongoing tally of your performance. "
             "At the end of the experiment you will receive a point-based bonus, up to $25, based on your performance score.\n\n"
-            "Response deadlines vary by block, and you will be told the deadline before each block. "
-            "The deadline will be either 1 or 3 seconds, depending on the block. "
+            "You have 5 seconds to respond on each trial. "
             "Incorrect responses and responses not made before the deadline will reduce your performance score, so try "
             "to respond as quickly and accurately as possible.\n\n"
             "You may take short breaks at any time between trials\n\n"
@@ -572,7 +589,7 @@ def draw_example_task_display(
     timer_rect = draw_countdown_timer(
         surface=screen,
         font=font_body,
-        ms_left=800,
+        ms_left=3200,
         x=PB_PAD,
         y=PB_PAD,
         color=WHITE,
@@ -652,19 +669,15 @@ def draw_example_task_slide(
     callout_body_font = font_small
     AID_ARROW_PAD = S(12)
     
-    if callout in ("timer", "deadline_3s", "deadline_1s"):
+    if callout in ("timer", "deadline_5s"):
         timer_callouts = {
             "timer": (
                 "Timer",
                 "The countdown timer shows how many seconds remain in the trial",
             ),
-            "deadline_3s": (
-                "3 second deadline",
-                "In some blocks, the deadline will be 3 seconds. This means you should make your response within 3 seconds.",
-            ),
-            "deadline_1s": (
-                "1 second deadline",
-                "In other blocks, the deadline will be 1 second. This means you should make your response within 1 second.",
+            "deadline_5s": (
+                "5 second deadline",
+                "You have 5 seconds to respond on every trial. Responses after the deadline count as incorrect.",
             ),
         }
         timer_title, timer_body = timer_callouts[callout]
@@ -692,7 +705,7 @@ def draw_example_task_slide(
 
     elif callout == "aid":
         aid_title = "Automated decision aid"
-        aid_body = "In automation blocks, the aid's recommendation appears here"
+        aid_body = "In aided runs, the aid's recommendation appears here"
         aw, ah = measure_callout_box(aid_title, aid_body, callout_title_font, callout_body_font)
 
         rect_aid = pygame.Rect(S(80), S(95), aw, ah)
@@ -749,6 +762,28 @@ def draw_example_task_slide(
             width=max(1, S(2)),
         )
         
+    elif callout == "border":
+        draw_run_border(screen, RUN_BORDER_COLOURS[0][1])
+        border_title = "Run border"
+        border_body = "In aided runs, the border colour shows which type of run you are in"
+        bw, bh = measure_callout_box(border_title, border_body, callout_title_font, callout_body_font)
+        rect_border = pygame.Rect(WIDTH - S(60) - bw, HEIGHT // 2 - bh // 2, bw, bh)
+        draw_callout_box(
+            screen,
+            border_title,
+            border_body,
+            rect_border,
+            callout_title_font,
+            callout_body_font,
+        )
+        draw_arrow(
+            screen,
+            rect_border.midright,
+            (WIDTH - S(RUN_BORDER_WIDTH_BASE) - S(4), rect_border.centery),
+            color=WHITE,
+            width=max(1, S(2)),
+        )
+
     elif callout == "progress":
         prog_title = "Progress bar"
         prog_body = "The progress bar indicates how far through the current block you are"
@@ -1105,7 +1140,7 @@ def draw_aid_recommendation_top_center(
     dish_top_limit=None,
 ):
     cx = WIDTH // 2
-    top_padding = S(8)
+    top_padding = S(RUN_BORDER_WIDTH_BASE + 12)   # matches virus_task.py
     line_gap = max(1, S(4))
 
     img_label = font_label.render("AID JUDGES:", True, WHITE)
@@ -1138,6 +1173,54 @@ def draw_aid_recommendation_top_center(
         "label_rect": rect_label,
         "value_rect": value_rect,
     }
+
+
+def draw_run_border(surface, colour):
+    pygame.draw.rect(surface, colour, surface.get_rect(), width=max(2, S(RUN_BORDER_WIDTH_BASE)))
+
+
+def draw_run_border_swatch_slide(screen, font_title, font_body, slide):
+    """Title, body text and the three border colours as framed swatches (label only)."""
+    screen.fill(BG_INSTRUCTIONS)
+
+    content_x = S(120)
+    content_w = WIDTH - S(240)
+    line_spacing = S(10)
+    blank_spacing = S(30)
+    gap_title_to_body = S(26)
+    gap_body_to_swatches = S(40)
+    sw_w, sw_h, sw_gap = S(200), S(120), S(50)
+    label_gap = S(12)
+
+    title_h = font_title.get_height()
+    body_h = _measure_wrapped_height(slide["body"], font_body, content_w, line_spacing, blank_spacing)
+    total_h = title_h + gap_title_to_body + body_h + gap_body_to_swatches + sw_h + label_gap + font_body.get_height()
+    start_y = HEIGHT // 2 - total_h // 2 - S(30)
+
+    title_img = font_title.render(slide["title"], True, WHITE)
+    screen.blit(title_img, (WIDTH // 2 - title_img.get_width() // 2, start_y))
+
+    y = start_y + title_h + gap_title_to_body
+    draw_wrapped_block_centered(
+        screen,
+        slide["body"],
+        font_body,
+        WHITE,
+        (content_x, 0, content_w, HEIGHT),
+        y_start=y,
+        line_spacing=line_spacing,
+        blank_spacing=blank_spacing,
+    )
+
+    y += body_h + gap_body_to_swatches
+    total_w = len(RUN_BORDER_COLOURS) * sw_w + (len(RUN_BORDER_COLOURS) - 1) * sw_gap
+    x0 = WIDTH // 2 - total_w // 2
+    for i, (name, colour) in enumerate(RUN_BORDER_COLOURS):
+        rect = pygame.Rect(x0 + i * (sw_w + sw_gap), y, sw_w, sw_h)
+        pygame.draw.rect(screen, BG, rect)
+        pygame.draw.rect(screen, colour, rect, width=max(2, S(RUN_BORDER_WIDTH_BASE)))
+        label = font_body.render(name.capitalize(), True, WHITE)
+        screen.blit(label, (rect.centerx - label.get_width() // 2, rect.bottom + label_gap))
 
 
 # -----------------------------
@@ -1181,6 +1264,9 @@ def draw_slide(screen, font_title, font_body, font_button, font_small, font_aid_
             line_spacing=line_spacing,
             blank_spacing=blank_spacing,
         )
+
+    elif kind == "run_border_swatches":
+        draw_run_border_swatch_slide(screen, font_title, font_body, slide)
 
     elif kind == "example_task_display":
         draw_example_task_slide(

@@ -20,8 +20,9 @@ instruction_screenshots/
 virus_task_screenshots/
 screenshots_review.pptx
 
-# Local unpacked copy; preserve the canonical Semester 2 2026 ZIP and manifest.
-source_archives/semester2_2026/extracted/
+# Regenerable calibration-simulation artefacts (participant-level fits)
+calibration_sim/fitted_participants.npz
+calibration_sim/simulation_results.csv
 
 !output/.gitkeep
 !plots/.gitkeep

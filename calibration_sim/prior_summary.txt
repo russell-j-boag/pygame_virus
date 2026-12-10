@@ -1,0 +1,15 @@
+All sources: N=137
+  alpha median 0.0345 (IQR 0.0280-0.0413)
+  beta  median 1.26 (IQR 1.03-1.55)
+  lapse median 0.027 (IQR 0.020-0.030)
+  P(ceiling < .96) > .20 for 78/137 participants; posterior-mean lapse > .04 for 9/137
+dynamic_reliability: N=89
+  alpha median 0.0362 (IQR 0.0300-0.0480)
+  beta  median 1.27 (IQR 1.06-1.55)
+  lapse median 0.027 (IQR 0.017-0.030)
+  P(ceiling < .96) > .20 for 51/89 participants; posterior-mean lapse > .04 for 4/89
+semester1_2026: N=48
+  alpha median 0.0312 (IQR 0.0262-0.0377)
+  beta  median 1.20 (IQR 0.96-1.53)
+  lapse median 0.026 (IQR 0.023-0.033)
+  P(ceiling < .96) > .20 for 27/48 participants; posterior-mean lapse > .04 for 5/48

@@ -1,23 +1,23 @@
 # Project Notes
 
-- Use the `r-pygame` conda environment for Pygame checks and task runs. The local interpreter is `/Users/rjb779/Library/r-miniconda-arm64/envs/r-pygame/bin/python`.
-- The default `python3` on this machine may not have `pygame` installed, so use the `r-pygame` interpreter for import smoke checks and runtime validation.
+- Use the `r-pygame` conda environment for Pygame checks and task runs (`~/Library/r-miniconda-arm64/envs/r-pygame/bin/python`). It provides pygame, numpy and psychtoolbox; it has no scipy or pandas. Do not install packages into it.
+- The default `python3` may not have `pygame`; use the `r-pygame` interpreter for imports, tests and screenshots.
+- Run the tests with `~/Library/r-miniconda-arm64/envs/r-pygame/bin/python -m unittest discover -s tests -v`. The collation test needs `Rscript` with dplyr and readr.
 
-# Current Task Design
+# Current Task Design (human-aid error complementarity, Semester 1 2027)
 
-- The current task uses high pressure (`HP`) as a 1 s deadline and low pressure (`LP`) as a 3 s deadline.
-- Each participant completes exactly one calibration block: `CAL_LP` at the 3 s low-pressure deadline.
-- The participant's single calibration delta is reused for all post-calibration manual and automation blocks, regardless of whether the test block is HP or LP. Do not reintroduce dual HP/LP calibration.
-- The 96-participant allocation cycle crosses all 24 post-calibration order permutations with reliability pattern and key mapping.
-- The allocation cycle must remain human-predictable and unshuffled: for each order `O01`-`O24`, assign `HP95_LP65` standard/flipped, then `HP65_LP95` standard/flipped. Participant 1 is `O01 x HP95_LP65 x standard`.
-- Within each 96-participant cycle, there are 4 participants per post-calibration order, 48 per reliability pattern, 48 per key mapping, and 1 per full `order x reliability pattern x key mapping` cell.
-- For the planned sample of 96 participants, the full factorial allocation cycle is completed exactly once.
-- Single-block `CALIBRATION` runs must use the 3 s LP calibration deadline. The task code rejects the 1 s HP deadline because `CAL_HP` is not an active block.
-- Use the allocation functions in `python/virus_task.py` as the source of truth for counterbalancing tables and smoke checks.
+- Session: `CALIBRATION` (QUEST+, 20 warm-up + 400 fitted trials) -> `MANUAL_PRE` (100) -> `RUN01`-`RUN12` (100 each) -> `MANUAL_POST` (100). Every trial has the same 5 s deadline.
+- Calibration inverts the participant's posterior-predictive psychometric function at 65% (hard) and 95% (easy). The easy level is capped at delta 0.15 and flagged `easy_capped = 1` when 95% looks unreachable. Every later trial uses one of these two fixed deltas, with no jitter.
+- Aided runs differ only in where the aid's errors fall. Aid accuracy (hard, easy) is shared .65/.95, complementary .95/.65 and independent .80/.80. Every run is exactly 80/100 aid-correct. Over a type's 4 runs the hard/easy accuracies are exact (e.g. shared 33/47, 32/48, 33/47, 32/48). The aid-correct schedule is fixed in advance (`build_run_schedule`), not drawn trial by trial.
+- A coloured border (Okabe-Ito orange/green/purple) marks the run type. It is label-only: participants are told only that each colour is one of three run types. Manual blocks have no border and show the masked aid `#####`.
+- Counterbalancing uses a 36-participant cycle: 6 base orders x 3 colour mappings (cyclic Latin square) x 2 key mappings, unshuffled. Participant 1 is order 1 x colours 1 x standard keys, and participant 2 the same with flipped keys. The 12 runs are 4 rotations of the base order (e.g. SCI|CIS|ISC|SCI), so no type occurs twice in a row.
+- Use the allocation and schedule functions in `python/virus_task.py` as the source of truth: `counterbalance_allocation_for_participant`, `run_type_sequence`, `aid_correct_counts`, `build_run_schedule` and `build_blocks_for_participant`.
+- QUEST+ code is in `python/questplus_np.py`. The shipped prior `python/calibration_prior.json` is rebuilt by `calibration_sim/fit_prior.py`. Selection settings were chosen by `calibration_sim/simulate_calibration.py` (results in `calibration_sim/simulation_results.md`). If the grid or prior changes, rerun both and the tests.
+- `--start-block NAME` resumes a session and reloads the latest `output/calibration_pNNN_*_PF.csv`. `--pilot` shortens every block and suffixes the files `_PILOT`; `collate_data.R` skips pilot files unless `--include-pilot` is given.
 
-# Source Bundle Provenance
+# Response timing (do not change casually)
 
-- The frozen source bundle used for Semester 2 2026 is in `source_archives/semester2_2026/`. Read its `README.md` and `manifest.json` before working on source bundles. Preserve the ZIP byte for byte; never rebuild or overwrite this historical record with current code.
-- The local `source_archives/semester2_2026/extracted/` folder is an ignored copy of the historical bundle, not a source for future releases. Preserve it as well.
-- Build future bundles from the current repository source, including the updated `python/virus_task.py`, `python/response_timing.py`, `python/check_response_timing.py`, and `0-setup_pygame.R`, alongside the normal launcher, helpers, instructions, fonts, project file, and other required assets. Include the response-timing setup and validation instructions from `README.md`.
-- Future bundle names and manifests must distinguish them from the Semester 2 2026 record and identify their source revision, any uncommitted changes, and timing convention (`ptb_queue_flip_v1` for the current implementation). Check the bundled files against the intended source and validate the timing dependency/imports before distribution.
+- Trials use the native Psychtoolbox queue (`ptb_queue_flip_v1`, `python/response_timing.py`). The queue starts before trial preparation. Onset is marked immediately after the first stimulus flip.
+- The run border on trial frames is drawn inside `draw_trial_frame()` before that flip.
+- QUEST+ updates and next-stimulus selection run after the response window closes.
+- Keep `present_trial()` and the timing tests intact when changing the design.

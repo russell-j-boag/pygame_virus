@@ -1,19 +1,30 @@
-# Clear workspace
-rm(list = ls())
-
-# Load libraries
-library("dplyr")
-library("readr")
-library("stringr")
-library("purrr")
-
+# Collate complementarity-task exports into analysis-ready CSVs.
+#
 # Usage:
-#   Rscript collate_data.R [input_dir] [output_dir]
+#   Rscript collate_data.R [input_dir] [output_dir] [--include-pilot]
+#
+# Inputs (python/virus_task.py refreshes the b00 files after every block, so a
+# crashed launch still leaves complete exports for its finished blocks):
+#   results_pNNN_<ts>_b00_ALL.csv                     all trials            (required)
+#   results_pNNN_<ts>_b00_POSTBLOCK_SLIDERS_ALL.csv   percentage sliders    (required)
+#   results_pNNN_<ts>_b00_POSTBLOCK_ALL.csv           trust questionnaire   (required if the launch had aided runs)
+#   calibration_pNNN_<ts>_PF.csv                      QUEST+ fit            (required if the launch had CALIBRATION)
+#
+# A participant may have several launches (e.g. resumed with --start-block),
+# but each block may appear only once per participant: move an unwanted export
+# out of the input folder to resolve a duplicate. Pilot launches (_PILOT) are
+# skipped unless --include-pilot is given. Values are copied as text, so timing
+# precision is preserved exactly.
+
+suppressPackageStartupMessages({
+  library("dplyr")
+  library("readr")
+})
 
 script <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1])
-root <- dirname(normalizePath(script))
-source(file.path(root, "R/participant_identity.R"))
 args <- commandArgs(trailingOnly = TRUE)
+include_pilot <- "--include-pilot" %in% args
+args <- setdiff(args, "--include-pilot")
 
 INPUT_DIR <- if (length(args) >= 1) args[[1]] else "output"
 OUTPUT_DIR <- if (length(args) >= 2) args[[2]] else "data"
@@ -21,149 +32,155 @@ OUTPUT_DIR <- if (length(args) >= 2) args[[2]] else "data"
 if (!dir.exists(INPUT_DIR)) {
   stop("Input directory does not exist: ", INPUT_DIR, call. = FALSE)
 }
-
 dir.create(OUTPUT_DIR, recursive = TRUE, showWarnings = FALSE)
 
+BLOCK_COLUMNS <- c(
+  "participant_id", "run_timestamp", "block", "block_idx",
+  "pilot", "block_type", "counterbalance_row", "run_order_idx", "colour_mapping_idx",
+  "run_sequence", "run_idx", "run_type", "border_colour",
+  "aid_acc_hard_setting", "aid_acc_easy_setting", "trial_deadline_s"
+)
+
 TRIAL_COLUMNS <- c(
-  "participant_id",
-  "source_participant_id",
-  "run_timestamp",
-  "key_black",
-  "key_white",
-  "keymap_flip",
-  "block",
-  "block_idx",
-  "condition_deadline_code",
-  "time_pressure_condition",
-  "trial_deadline_s",
-  "automation_reliability_pattern",
-  "automation_reliability_group",
-  "trial",
-  "global_trial",
-  "difficulty_mode",
-  "delta_fixed_mean",
-  "delta_fixed_sd",
-  "delta_stair_realised",
-  "delta_stair_mean",
-  "delta_step_down_used",
-  "delta_step_up_used",
-  "vblack_prop",
-  "n_vblack",
-  "n_vwhite",
-  "auto_on",
-  "aid_accuracy_setting",
-  "aid_transparency_level",
-  "stimulus",
-  "aid_label",
-  "aid_correct",
-  "aid_onset_ms",
-  "aid_onset_ms_rel",
-  "response",
-  "correct",
-  "feedback",
-  "rt_s"
+  BLOCK_COLUMNS,
+  "key_black", "key_white", "keymap_flip",
+  "trial", "global_trial",
+  "difficulty", "delta_used", "delta_hard", "delta_easy", "easy_capped", "calibration_source",
+  "qp_is_warmup", "qp_delta_chosen",
+  "vblack_prop", "n_vblack", "n_vwhite",
+  "auto_on", "aid_correct_planned", "stimulus", "aid_label", "aid_correct",
+  "aid_onset_ms", "aid_onset_ms_rel",
+  "response", "correct", "feedback", "rt_s"
 )
 
-TRIAL_SUMMARY_COLUMNS <- c(
-  "participant_id",
-  "source_participant_id",
-  "run_timestamp",
-  "block",
-  "block_idx",
-  "condition_deadline_code",
-  "time_pressure_condition",
-  "automation_reliability_pattern",
-  "automation_reliability_group",
-  "trial_deadline_s",
-  "trial",
-  "vblack_prop",
-  "stimulus",
-  "auto_on",
-  "aid_accuracy_setting",
-  "aid_label",
-  "aid_correct",
-  "response",
-  "rt_s",
-  "correct",
-  "feedback"
-)
-
-# Timing fields are optional for historical exports. Keep existing required
-# columns strict and preserve missing values rather than labelling old trials.
-OPTIONAL_TIMING_COLUMNS <- c(
+TIMING_COLUMNS <- c(
   "rt_timing_version", "rt_backend_version", "stimulus_onset_s",
   "response_timestamp_s", "n_ignored_pre_onset_keydowns",
   "response_readout_delay_s"
 )
 
-POSTBLOCK_COLUMNS <- c(
-  "participant_id",
-  "source_participant_id",
-  "run_timestamp",
-  "block",
-  "block_idx",
-  "condition_deadline_code",
-  "time_pressure_condition",
-  "trial_deadline_s",
-  "automation_reliability_pattern",
-  "automation_reliability_group",
-  "question_idx",
-  "question",
-  "left_anchor",
-  "right_anchor",
-  "response",
-  "scale_min",
-  "scale_max"
+TRIAL_SUMMARY_COLUMNS <- c(
+  "participant_id", "run_timestamp", "block", "block_idx", "block_type",
+  "run_idx", "run_type", "border_colour", "counterbalance_row", "trial",
+  "difficulty", "delta_used", "easy_capped", "calibration_source", "qp_is_warmup",
+  "stimulus", "auto_on", "aid_correct_planned", "aid_label", "aid_correct",
+  "response", "rt_s", "correct", "feedback"
+)
+
+POSTRUN_COLUMNS <- c(
+  BLOCK_COLUMNS,
+  "question_idx", "question", "left_anchor", "right_anchor",
+  "response", "scale_min", "scale_max"
 )
 
 SLIDER_COLUMNS <- c(
-  "participant_id",
-  "source_participant_id",
-  "run_timestamp",
-  "block",
-  "block_idx",
-  "condition_deadline_code",
-  "time_pressure_condition",
-  "trial_deadline_s",
-  "automation_reliability_pattern",
-  "automation_reliability_group",
-  "question_idx",
-  "question_key",
-  "question",
-  "response_percent"
+  BLOCK_COLUMNS,
+  "question_idx", "question_key", "question", "response_percent"
 )
 
-# Select matching complete exports by run, applying identity corrections before
-# checking participant uniqueness. Unexplained duplicates require an explicit decision.
-files <- sort(list.files(INPUT_DIR, pattern = "^results_.*_b00_ALL\\.csv$", full.names = TRUE))
-if (!length(files)) stop("No complete trial exports found")
-trials <- apply_participant_identity(bind_rows(lapply(files, read_identity_csv)))
-runs <- distinct(trials, participant_id, source_participant_id, run_timestamp)
+read_text_csv <- function(path) {
+  read_csv(path, col_types = cols(.default = col_character()), na = "", progress = FALSE)
+}
+
+require_columns <- function(x, columns, path) {
+  missing <- setdiff(columns, names(x))
+  if (length(missing)) {
+    stop("Missing columns in ", path, ": ", paste(missing, collapse = ", "), call. = FALSE)
+  }
+}
+
+run_ids <- function(x) as.data.frame(distinct(x, participant_id, run_timestamp))
+
+check_same_run <- function(part, expected, path) {
+  ids <- run_ids(part)
+  if (nrow(ids) != 1 || !identical(ids, expected)) stop("Mismatched run: ", path, call. = FALSE)
+}
+
+manifest_row <- function(kind, ids, path, part) {
+  mutate(as_tibble(ids), kind = kind, path = normalizePath(path),
+         md5 = unname(tools::md5sum(path)), n_rows = nrow(part))
+}
+
+files <- sort(list.files(INPUT_DIR, pattern = "^results_p.*_b00_ALL\\.csv$", full.names = TRUE))
+is_pilot <- grepl("_PILOT_b00_ALL\\.csv$", files)
+if (!include_pilot && any(is_pilot)) {
+  message("Skipping ", sum(is_pilot), " pilot launch(es); pass --include-pilot to keep them")
+  files <- files[!is_pilot]
+}
+if (!length(files)) stop("No complete trial exports found in ", INPUT_DIR, call. = FALSE)
+
+trials <- list()
+sliders <- list()
+trust <- list()
+calibration <- list()
 manifest <- list()
-for (kind in c("trials", "trust", "sliders")) {
-  paths <- switch(kind, trials = files,
-    trust = sub("_ALL.csv$", "_POSTBLOCK_ALL.csv", files),
-    sliders = sub("_ALL.csv$", "_POSTBLOCK_SLIDERS_ALL.csv", files))
-  if (!all(file.exists(paths))) stop("Missing same-run ", kind, " exports")
-  parts <- lapply(paths, read_identity_csv)
-  for (i in seq_along(parts)) {
-    ids <- distinct(parts[[i]], participant_id, source_participant_id, run_timestamp)
-    expected <- distinct(read_identity_csv(files[i]), participant_id, source_participant_id, run_timestamp)
-    if (nrow(ids) != 1 || !identical(ids, expected)) stop("Mismatched run: ", paths[i])
-    manifest[[length(manifest) + 1L]] <- mutate(ids, kind = kind,
-      path = normalizePath(paths[i]), md5 = unname(tools::md5sum(paths[i])), n_rows = nrow(parts[[i]]))
+
+for (path in files) {
+  tr <- read_text_csv(path)
+  require_columns(tr, c(TRIAL_COLUMNS, TIMING_COLUMNS), path)
+  ids <- run_ids(tr)
+  if (nrow(ids) != 1) stop("Mismatched run: ", path, call. = FALSE)
+  trials[[path]] <- tr
+  manifest[[length(manifest) + 1L]] <- manifest_row("trials", ids, path, tr)
+
+  slider_path <- sub("_ALL\\.csv$", "_POSTBLOCK_SLIDERS_ALL.csv", path)
+  if (!file.exists(slider_path)) stop("Missing same-run sliders export: ", slider_path, call. = FALSE)
+  sl <- read_text_csv(slider_path)
+  require_columns(sl, SLIDER_COLUMNS, slider_path)
+  check_same_run(sl, ids, slider_path)
+  sliders[[path]] <- sl
+  manifest[[length(manifest) + 1L]] <- manifest_row("sliders", ids, slider_path, sl)
+
+  trust_path <- sub("_ALL\\.csv$", "_POSTBLOCK_ALL.csv", path)
+  if (file.exists(trust_path)) {
+    tq <- read_text_csv(trust_path)
+    require_columns(tq, POSTRUN_COLUMNS, trust_path)
+    check_same_run(tq, ids, trust_path)
+    trust[[path]] <- tq
+    manifest[[length(manifest) + 1L]] <- manifest_row("trust", ids, trust_path, tq)
+  } else if (any(tr$block_type == "RUN", na.rm = TRUE)) {
+    stop("Missing same-run trust export: ", trust_path, call. = FALSE)
   }
-  dat <- apply_participant_identity(bind_rows(parts))
-  if (kind == "trials") {
-    write_csv(select(dat, all_of(TRIAL_COLUMNS), any_of(OPTIONAL_TIMING_COLUMNS)), file.path(OUTPUT_DIR, "data_virus_all.csv"))
-    write_csv(select(dat, all_of(TRIAL_SUMMARY_COLUMNS), any_of(OPTIONAL_TIMING_COLUMNS)), file.path(OUTPUT_DIR, "data_virus.csv"))
-  } else {
-    columns <- if (kind == "trust") POSTBLOCK_COLUMNS else SLIDER_COLUMNS
-    filename <- if (kind == "trust") "data_virus_postblock_all.csv" else "data_virus_sliders_all.csv"
-    write_csv(select(dat, all_of(columns)), file.path(OUTPUT_DIR, filename))
+
+  if (any(tr$block_type == "CALIBRATION", na.rm = TRUE)) {
+    cal_path <- file.path(dirname(path), sprintf("calibration_p%03d_%s_PF.csv",
+                                                 as.integer(ids$participant_id), ids$run_timestamp))
+    if (!file.exists(cal_path)) stop("Missing calibration export: ", cal_path, call. = FALSE)
+    cal <- read_text_csv(cal_path)
+    check_same_run(cal, ids, cal_path)
+    calibration[[path]] <- cal
+    manifest[[length(manifest) + 1L]] <- manifest_row("calibration", ids, cal_path, cal)
   }
-  message(kind, ": ", n_distinct(dat$participant_id), " participants, ", nrow(dat), " rows")
+}
+
+all_trials <- bind_rows(trials)
+duplicates <- all_trials |>
+  distinct(participant_id, block, run_timestamp) |>
+  count(participant_id, block) |>
+  filter(n > 1)
+if (nrow(duplicates)) {
+  stop("Block recorded in more than one launch (move the unwanted export out of ", INPUT_DIR, "): ",
+       paste0("p", duplicates$participant_id, " ", duplicates$block, collapse = ", "), call. = FALSE)
+}
+
+write_csv(select(all_trials, all_of(c(TRIAL_COLUMNS, TIMING_COLUMNS))),
+          file.path(OUTPUT_DIR, "data_complementarity_all.csv"))
+write_csv(select(all_trials, all_of(c(TRIAL_SUMMARY_COLUMNS, TIMING_COLUMNS))),
+          file.path(OUTPUT_DIR, "data_complementarity.csv"))
+write_csv(select(bind_rows(sliders), all_of(SLIDER_COLUMNS)),
+          file.path(OUTPUT_DIR, "data_complementarity_sliders_all.csv"))
+if (length(trust)) {
+  write_csv(select(bind_rows(trust), all_of(POSTRUN_COLUMNS)),
+            file.path(OUTPUT_DIR, "data_complementarity_postrun_all.csv"))
+}
+if (length(calibration)) {
+  write_csv(bind_rows(calibration), file.path(OUTPUT_DIR, "data_complementarity_calibration.csv"))
 }
 write_csv(bind_rows(manifest), file.path(OUTPUT_DIR, "input_manifest.csv"))
-sources <- normalizePath(c(script, file.path(root, "R/participant_identity.R"), IDENTITY_CORRECTIONS_FILE))
-write_csv(tibble(path = sources, md5 = unname(tools::md5sum(sources))), file.path(OUTPUT_DIR, "source_checksums.csv"))
+sources <- normalizePath(script)
+write_csv(tibble(path = sources, md5 = unname(tools::md5sum(sources))),
+          file.path(OUTPUT_DIR, "source_checksums.csv"))
+
+message("trials: ", n_distinct(all_trials$participant_id), " participants, ", nrow(all_trials), " rows")
+message("sliders: ", nrow(bind_rows(sliders)), " rows; trust: ", nrow(bind_rows(trust)),
+        " rows; calibrations: ", length(calibration))

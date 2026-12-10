@@ -1,5 +1,9 @@
 """
-Random Dot Classification (Bartlett & McCarley–style)
+Random Dot Classification (Bartlett & McCarley–style): human-aid error complementarity.
+
+Session: QUEST+ calibration (hard = 65%, easy = 95% unaided accuracy) -> manual
+check block -> 12 aided runs (shared / complementary / independent aid errors,
+marked by a coloured border) -> manual check block. See README.md.
 
 Keys:
 - D/J = classify as V-BLACK or V-WHITE, counterbalanced by participant
@@ -19,10 +23,14 @@ import time
 
 if __package__:
     from .response_timing import AUDIT_FIELDS, PsychtoolboxKeyboard, TimingError
+    from . import questplus_np
 else:
     from response_timing import AUDIT_FIELDS, PsychtoolboxKeyboard, TimingError
+    import questplus_np
 from datetime import datetime
 from typing import Any, Dict
+
+import numpy as np
 
 # -----------------------------
 # Run start time
@@ -30,209 +38,311 @@ from typing import Any, Dict
 run_ts = int(time.time())   # unix format
 run_ts = datetime.fromtimestamp(run_ts).strftime("%Y%m%d_%H%M%S")
 
-# -----------------------------
-# Block definitions
-# -----------------------------
-POST_CALIBRATION_N_TRIALS = 400
-CALIBRATION_N_TRIALS = 300
-CALIBRATION_TARGET_ACCURACY = 0.77
-TIME_PRESSURE_DEADLINES_MS = {
-    "HP": 1000,
-    "LP": 3000,
+# =============================================================================
+# Complementarity design (Semester 1 2027)
+# =============================================================================
+# Session: CALIBRATION (QUEST+) -> MANUAL_PRE -> RUN01..RUN12 -> MANUAL_POST.
+# Calibration estimates each participant's psychometric function and inverts it
+# at 65% (hard) and 95% (easy) unaided accuracy. Every later trial uses one of
+# those two fixed stimulus strengths (no trial-wise jitter).
+#
+# Aided runs (100 trials: 50 hard, 50 easy) differ only in where the aid's
+# errors fall. Aid accuracy (hard, easy):
+#   shared         .65 / .95  (aid errs where people err)
+#   complementary  .95 / .65  (aid errs where people are right)
+#   independent    .80 / .80
+# Every run is exactly 80% aid-correct; across a type's 4 runs the hard/easy
+# accuracies are exact (e.g. shared hard 33,32,33,32 of 50 = 65%).
+# A coloured border marks the run type. Participants are told only that the
+# colour shows which of three run types they are in (label only).
+
+TRIAL_DEADLINE_MS = 5000          # one deadline throughout (matches the prior data)
+
+HARD_TARGET_ACCURACY = 0.65
+EASY_TARGET_ACCURACY = 0.95
+DIFFICULTY_LEVELS = ("hard", "easy")
+
+# QUEST+ calibration
+CALIBRATION_WARMUP_TRIALS = 20     # easy practice trials, excluded from the fit
+CALIBRATION_FIT_TRIALS = 400       # QUEST+ trials used for the fit
+CALIBRATION_WARMUP_DELTA_RANGE = (0.20, 0.08)   # descending easy deltas during warm-up
+QP_SELECTION = "min_entropy"       # "min_entropy" (QUEST+ default) or "target_variance"
+QP_N_BEST = 3                      # random choice among the n best stimuli
+QP_PRIOR_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibration_prior.json")
+
+# Fallback stimulus strengths when no calibration exists for a participant
+# (population medians from calibration_sim/fit_prior.py). Always flagged in the data.
+FALLBACK_DELTA_HARD = 60 / 3600    # ~0.0167
+FALLBACK_DELTA_EASY = 288 / 3600   # 0.08
+
+MANUAL_N_TRIALS = 100
+RUN_N_TRIALS = 100
+RUNS_PER_TYPE = 4
+RUN_AID_OVERALL_ACCURACY = 0.80
+
+RUN_TYPES = {
+    # run type: aid accuracy on (hard, easy) trials
+    "shared": (0.65, 0.95),
+    "complementary": (0.95, 0.65),
+    "independent": (0.80, 0.80),
 }
-TIME_PRESSURE_LABELS = {
-    "HP": "high pressure",
-    "LP": "low pressure",
-}
-AUTOMATION_RELIABILITY_SETTINGS = {
-    "high": 0.95,
-    "low": 0.65,
-}
-AUTOMATION_RELIABILITY_PATTERNS = {
-    "HP95_LP65": {
-        "HP": "high",
-        "LP": "low",
-    },
-    "HP65_LP95": {
-        "HP": "low",
-        "LP": "high",
-    },
-}
-COUNTERBALANCE_CYCLE_N = 96
-POST_CALIBRATION_ORDER_CELLS = (
-    ("HP", "MANUAL"),
-    ("HP", "AUTOMATION"),
-    ("LP", "AUTOMATION"),
-    ("LP", "MANUAL"),
+RUN_TYPE_ORDER = ("shared", "complementary", "independent")
+
+# Okabe-Ito colours: distinct from the black/white stimulus, grey background,
+# blue masked-aid label and the green/red/yellow feedback text.
+RUN_BORDER_COLOURS = (
+    ("orange", (230, 159, 0)),
+    ("green", (0, 158, 115)),
+    ("purple", (204, 121, 167)),
 )
-POST_CALIBRATION_BLOCK_ORDERS = tuple(
-    itertools.permutations(POST_CALIBRATION_ORDER_CELLS)
+RUN_BORDER_WIDTH_BASE = 14
+
+POSTRUN_LIKERT_ON = True           # 6-item trust questionnaire after every run
+
+# Pilot mode (--pilot): short session for end-to-end checks; files and the
+# run_timestamp field are suffixed with _PILOT.
+PILOT_SETTINGS = {
+    "CALIBRATION_WARMUP_TRIALS": 10,
+    "CALIBRATION_FIT_TRIALS": 50,
+    "MANUAL_N_TRIALS": 20,
+    "RUN_N_TRIALS": 10,
+}
+PILOT_SUFFIX = "_PILOT"
+
+# ---------------- Counterbalancing ----------------------------------------
+# 36-participant cycle = 6 base orders of the three run types x 3 colour
+# mappings (cyclic Latin square) x 2 key mappings. Participant 1 is
+# order 1 x colours 1 x standard keys; participant 2 the same with flipped keys.
+RUN_TYPE_PERMUTATIONS = tuple(itertools.permutations(RUN_TYPE_ORDER))
+COLOUR_MAPPINGS = tuple(
+    {run_type: RUN_BORDER_COLOURS[(i + shift) % len(RUN_BORDER_COLOURS)]
+     for i, run_type in enumerate(RUN_TYPE_ORDER)}
+    for shift in range(len(RUN_BORDER_COLOURS))
 )
-COUNTERBALANCE_FACTOR_ASSIGNMENTS = tuple(
-    {
-        "reliability_pattern": reliability_pattern,
-        "key_flip": key_flip,
-    }
-    for reliability_pattern in ("HP95_LP65", "HP65_LP95")
-    for key_flip in (False, True)
-)
+COUNTERBALANCE_CYCLE_N = len(RUN_TYPE_PERMUTATIONS) * len(COLOUR_MAPPINGS) * 2
 
 
 def build_counterbalance_table():
     return tuple(
-        {
-            "post_calibration_block_order_idx": order_idx,
-            "factor_assignment_idx": factor_idx,
-        }
-        for order_idx in range(len(POST_CALIBRATION_BLOCK_ORDERS))
-        for factor_idx in range(len(COUNTERBALANCE_FACTOR_ASSIGNMENTS))
+        {"run_order_idx": order_idx, "colour_mapping_idx": colour_idx, "key_flip": key_flip}
+        for order_idx in range(len(RUN_TYPE_PERMUTATIONS))
+        for colour_idx in range(len(COLOUR_MAPPINGS))
+        for key_flip in (False, True)
     )
 
 
 COUNTERBALANCE_TABLE = build_counterbalance_table()
 if len(COUNTERBALANCE_TABLE) != COUNTERBALANCE_CYCLE_N:
     raise RuntimeError(
-        f"Expected {COUNTERBALANCE_CYCLE_N} counterbalance rows, "
-        f"found {len(COUNTERBALANCE_TABLE)}."
+        f"Expected {COUNTERBALANCE_CYCLE_N} counterbalance rows, found {len(COUNTERBALANCE_TABLE)}."
     )
 
-BLOCKS = [
-    # dict(
-    #     name="TRAINING",
-    #     N_TRIALS=1,
-    #     AUTOMATION_ON=False,      # automation off
-    #     AID_ACCURACY=0.90,        # not used (automation off), but harmless
-    #     STAIRCASE_ON=True,        # staircase on
-    #     TARGET_ACC=CALIBRATION_TARGET_ACCURACY,  # target accuracy for adaptive staircase
-    #     FIXED_DELTA_ON=False,     # fixed delta off because using staircase
-    #     FIXED_DELTA_VALUE=0.10,   # not used here, but harmless
-    #     TRIAL_FEEDBACK_ON=True,
-    # ),
-    dict(
-        name="MANUAL",
-        N_TRIALS=POST_CALIBRATION_N_TRIALS,
-        AUTOMATION_ON=False,      # automation off
-        AID_ACCURACY=0.90,        # not used (automation off), but harmless
-        STAIRCASE_ON=False,       # staircase off
-        TARGET_ACC=CALIBRATION_TARGET_ACCURACY,  # not used (staircase off), but harmless
-        FIXED_DELTA_ON=True,
-        FIXED_DELTA_VALUE=0.10,   # not used here, but harmless
-        TRIAL_FEEDBACK_ON=True,
-        SHOW_AID_MASKED=True,
-        TRIAL_DEADLINE_MS=TIME_PRESSURE_DEADLINES_MS["HP"],
-        CONDITION_DEADLINE_CODE="M_HP",
-        TIME_PRESSURE_CONDITION="HP",
-    ),
-    dict(
-        name="AUTOMATION",
-        N_TRIALS=POST_CALIBRATION_N_TRIALS,
-        AUTOMATION_ON=True,       # automation on
-        AID_ACCURACY=None,        # assigned by participant reliability pattern
-        AID_TRANSPARENCY="none",
-        STAIRCASE_ON=False,       # staircase off
-        TARGET_ACC=CALIBRATION_TARGET_ACCURACY,  # not used (staircase off), but harmless
-        FIXED_DELTA_ON=True,
-        FIXED_DELTA_VALUE=0.10,   # fallback if no delta file found
-        TRIAL_FEEDBACK_ON=True,
-        TRIAL_DEADLINE_MS=TIME_PRESSURE_DEADLINES_MS["HP"],
-        CONDITION_DEADLINE_CODE="A_HP",
-        TIME_PRESSURE_CONDITION="HP",
-    ),
-    dict(
-        name="CALIBRATION",
-        N_TRIALS=CALIBRATION_N_TRIALS,
-        AUTOMATION_ON=False,      # automation off
-        AID_ACCURACY=0.90,        # not used (automation off), but harmless
-        STAIRCASE_ON=True,        # staircase on
-        TARGET_ACC=CALIBRATION_TARGET_ACCURACY,  # target accuracy for adaptive staircase
-        FIXED_DELTA_ON=False,     # fixed delta off because using staircase
-        FIXED_DELTA_VALUE=0.10,   # not used here, but harmless
-        TRIAL_FEEDBACK_ON=True,
-        TRIAL_DEADLINE_MS=TIME_PRESSURE_DEADLINES_MS["LP"],
-        CONDITION_DEADLINE_CODE="CAL_LP",
-        TIME_PRESSURE_CONDITION="LP",
-    ),
-    dict(
-        name="MANUAL",
-        N_TRIALS=POST_CALIBRATION_N_TRIALS,
-        AUTOMATION_ON=False,      # automation off
-        AID_ACCURACY=0.90,        # not used (automation off), but harmless
-        STAIRCASE_ON=False,       # staircase off
-        TARGET_ACC=CALIBRATION_TARGET_ACCURACY,  # not used (staircase off), but harmless
-        FIXED_DELTA_ON=True,
-        FIXED_DELTA_VALUE=0.10,   # not used here, but harmless
-        TRIAL_FEEDBACK_ON=True,
-        SHOW_AID_MASKED=True,
-        TRIAL_DEADLINE_MS=TIME_PRESSURE_DEADLINES_MS["LP"],
-        CONDITION_DEADLINE_CODE="M_LP",
-        TIME_PRESSURE_CONDITION="LP",
-    ),
-    dict(
-        name="AUTOMATION",
-        N_TRIALS=POST_CALIBRATION_N_TRIALS,
-        AUTOMATION_ON=True,       # automation on
-        AID_ACCURACY=None,        # assigned by participant reliability pattern
-        AID_TRANSPARENCY="none",
-        STAIRCASE_ON=False,       # staircase off
-        TARGET_ACC=CALIBRATION_TARGET_ACCURACY,  # not used (staircase off), but harmless
-        FIXED_DELTA_ON=True,
-        FIXED_DELTA_VALUE=0.10,   # fallback if no delta file found
-        TRIAL_FEEDBACK_ON=True,
-        TRIAL_DEADLINE_MS=TIME_PRESSURE_DEADLINES_MS["LP"],
-        CONDITION_DEADLINE_CODE="A_LP",
-        TIME_PRESSURE_CONDITION="LP",
-    ),
-]
 
+def counterbalance_cycle_index(participant_id: int) -> int:
+    return (int(participant_id) - 1) % COUNTERBALANCE_CYCLE_N
+
+
+def counterbalance_allocation_for_participant(participant_id: int):
+    cycle_idx = counterbalance_cycle_index(participant_id)
+    row = COUNTERBALANCE_TABLE[cycle_idx]
+    return {
+        "cycle_idx": cycle_idx,
+        "counterbalance_row": cycle_idx + 1,
+        **row,
+        "base_order": RUN_TYPE_PERMUTATIONS[row["run_order_idx"]],
+        "colour_mapping": COLOUR_MAPPINGS[row["colour_mapping_idx"]],
+    }
+
+
+def run_type_sequence(base_order, runs_per_type=RUNS_PER_TYPE):
+    """
+    Cycles of the three run types, each cycle a rotation of the base order:
+    XYZ | YZX | ZXY | XYZ ... No type ever occurs twice in a row.
+    """
+    n = len(base_order)
+    seq = []
+    for cycle in range(runs_per_type):
+        shift = cycle % n
+        seq.extend(base_order[shift:] + base_order[:shift])
+    return tuple(seq)
+
+
+def run_sequence_label(sequence):
+    letters = "".join(t[0].upper() for t in sequence)
+    return "|".join(letters[i:i + 3] for i in range(0, len(letters), 3))
+
+
+def _cumulative_counts(rate, n_per_run, occurrence):
+    """Integer count for this occurrence such that running totals stay exact."""
+    target = rate * n_per_run
+    return int(math.floor(target * (occurrence + 1) + 0.5)) - int(math.floor(target * occurrence + 0.5))
+
+
+def aid_correct_counts(run_type, occurrence, n_trials):
+    """
+    Number of aid-correct trials for (hard, easy) in the `occurrence`-th run (0-based)
+    of this type. Each run totals round(0.8 * n_trials); counts alternate across
+    occurrences (e.g. 33/47 then 32/48) so that each type's totals are exact.
+    """
+    acc_hard, acc_easy = RUN_TYPES[run_type]
+    n_hard = n_trials // 2
+    n_easy = n_trials - n_hard
+    total = int(math.floor(RUN_AID_OVERALL_ACCURACY * n_trials + 0.5))
+    if acc_hard <= acc_easy:
+        hard = _cumulative_counts(acc_hard, n_hard, occurrence)
+        easy = total - hard
+    else:
+        easy = _cumulative_counts(acc_easy, n_easy, occurrence)
+        hard = total - easy
+    hard = max(0, min(n_hard, hard))
+    easy = max(0, min(n_easy, easy))
+    return hard, easy
+
+
+def _balanced_colours(n, black_first=True):
+    first, second = ("BLACK", "WHITE") if black_first else ("WHITE", "BLACK")
+    return [first] * ((n + 1) // 2) + [second] * (n // 2)
+
+
+def build_run_schedule(run_type, occurrence, n_trials, rng=random):
+    """
+    Shuffled trial plan for one aided run: half hard, half easy; BLACK/WHITE
+    balanced within difficulty and as evenly as possible within each
+    difficulty x aid-correct cell; exact aid-correct counts per difficulty.
+    """
+    n_hard = n_trials // 2
+    counts = dict(zip(DIFFICULTY_LEVELS, aid_correct_counts(run_type, occurrence, n_trials)))
+    n_by_difficulty = {"hard": n_hard, "easy": n_trials - n_hard}
+    trials = []
+    for d_idx, difficulty in enumerate(DIFFICULTY_LEVELS):
+        n = n_by_difficulty[difficulty]
+        n_correct = counts[difficulty]
+        black_first = (occurrence + d_idx) % 2 == 0
+        colours_correct = _balanced_colours(n_correct, black_first)
+        n_black_total = (n + 1) // 2 if black_first else n // 2
+        n_black_incorrect = n_black_total - colours_correct.count("BLACK")
+        n_incorrect = n - n_correct
+        n_black_incorrect = max(0, min(n_incorrect, n_black_incorrect))
+        colours_incorrect = ["BLACK"] * n_black_incorrect + ["WHITE"] * (n_incorrect - n_black_incorrect)
+        for stim in colours_correct:
+            trials.append({"difficulty": difficulty, "stimulus": stim, "aid_correct_planned": True})
+        for stim in colours_incorrect:
+            trials.append({"difficulty": difficulty, "stimulus": stim, "aid_correct_planned": False})
+    rng.shuffle(trials)
+    return trials
+
+
+def build_manual_schedule(n_trials, rng=random):
+    trials = []
+    for d_idx, difficulty in enumerate(DIFFICULTY_LEVELS):
+        n = n_trials // 2 if difficulty == "hard" else n_trials - n_trials // 2
+        for stim in _balanced_colours(n, black_first=(d_idx % 2 == 0)):
+            trials.append({"difficulty": difficulty, "stimulus": stim, "aid_correct_planned": None})
+    rng.shuffle(trials)
+    return trials
+
+
+def build_calibration_colours(n_trials, rng=random):
+    colours = _balanced_colours(n_trials, black_first=rng.random() < 0.5)
+    rng.shuffle(colours)
+    return colours
+
+
+def calibration_warmup_deltas(n_warmup):
+    if n_warmup <= 0:
+        return []
+    hi, lo = CALIBRATION_WARMUP_DELTA_RANGE
+    if n_warmup == 1:
+        values = [hi]
+    else:
+        values = [hi + (lo - hi) * i / (n_warmup - 1) for i in range(n_warmup)]
+    return [max(1, int(round(v * N_DOTS))) / float(N_DOTS) for v in values]
+
+
+# ---------------- Block templates -----------------------------------------
 BLOCK_DEFAULTS = {
+    "AUTOMATION_ON": False,
     "SHOW_AID_MASKED": False,
-    "AID_TRANSPARENCY": "none",
-    "TRIAL_DEADLINE_MS": None,
-    "CONDITION_DEADLINE_CODE": None,
-    "TIME_PRESSURE_CONDITION": None,
-    "CALIBRATION_TIME_PRESSURE_CONDITION": None,
-    "CALIBRATION_CONDITION_DEADLINE_CODE": None,
-    "CALIBRATION_TRIAL_DEADLINE_MS": None,
-    "AUTOMATION_RELIABILITY_GROUP": "none",
-    "AUTOMATION_RELIABILITY_PATTERN": "none",
+    "TRIAL_FEEDBACK_ON": True,
+    "TRIAL_DEADLINE_MS": TRIAL_DEADLINE_MS,
+    "BLOCK_TYPE": None,
+    "RUN_IDX": None,
+    "RUN_TYPE": None,
+    "RUN_OCCURRENCE": None,
+    "BORDER_COLOUR_NAME": None,
+    "BORDER_COLOUR": None,
+    "AID_ACC_HARD": None,
+    "AID_ACC_EASY": None,
+    "N_WARMUP": 0,
+    "PILOT": False,
+    "COUNTERBALANCE_ROW": None,
+    "RUN_ORDER_IDX": None,
+    "COLOUR_MAPPING_IDX": None,
+    "RUN_SEQUENCE": None,
+    "SESSION_IDX": None,
+    "SHOW_FULL_INTRO": True,
 }
 
-BLOCK_INSTRUCTIONS = {
+BLOCKS = [
+    dict(name="CALIBRATION", BLOCK_TYPE="CALIBRATION",
+         N_TRIALS=CALIBRATION_WARMUP_TRIALS + CALIBRATION_FIT_TRIALS,
+         N_WARMUP=CALIBRATION_WARMUP_TRIALS),
+    dict(name="MANUAL_PRE", BLOCK_TYPE="MANUAL", N_TRIALS=MANUAL_N_TRIALS, SHOW_AID_MASKED=True),
+    dict(name="RUN", BLOCK_TYPE="RUN", N_TRIALS=RUN_N_TRIALS, AUTOMATION_ON=True),
+    dict(name="MANUAL_POST", BLOCK_TYPE="MANUAL", N_TRIALS=MANUAL_N_TRIALS, SHOW_AID_MASKED=True),
+]
+N_RUNS = RUNS_PER_TYPE * len(RUN_TYPE_ORDER)
+RUN_BLOCK_NAMES = tuple(f"RUN{i:02d}" for i in range(1, N_RUNS + 1))
+SESSION_BLOCK_NAMES = ("CALIBRATION", "MANUAL_PRE") + RUN_BLOCK_NAMES + ("MANUAL_POST",)
 
+BLOCK_INSTRUCTIONS = {
     "CALIBRATION": {
-        "title": "MANUAL BLOCK",
+        "title": "PRACTICE AND CALIBRATION",
         "slides": [
-            "You will now complete your first block of trials."
+            "You will now complete your first block of trials. There is no decision aid in this block. "
+            "The first few samples are practice. After that, the samples will vary in how difficult "
+            "they are to classify.\n\n"
+            "You have 5 seconds to respond on each trial.",
         ],
     },
-
+    "MANUAL_POST": {
+        "title": "FINAL MANUAL BLOCK",
+        "slides": [
+            "The automated decision aid is now switched off.\n\n"
+            "In this final block, there is no advice shown at the top of the display.\n"
+            "There is simply a string '#####', which you should ignore.",
+        ],
+    },
     "MANUAL": {
         "title": "MANUAL BLOCK",
         "slides": [
-            "In this block, there is no advice shown at the top of the display.\nThere is simply a string '#####', which you should ignore."
+            "In this block, there is no advice shown at the top of the display.\n"
+            "There is simply a string '#####', which you should ignore.",
         ],
     },
-
-    "AUTOMATION": {
-        "title": "AUTOMATION BLOCK",
+    "RUN": {
+        "title": "AUTOMATED DECISION AID",
         "slides": [
-
-            # Slide 1
             (
-            "You will be provided with an automated decision aid to assist you with this task. "
-            "The automation will recommend a classification (either BLACK or WHITE) for each sample. "
-            "The recommended classification will be presented at the top of the display. "
-            "If the aid shows 'BLACK', this means that the automation recommends you classify "
-            "that sample as V-BLACK. If it shows 'WHITE', this means that the automation "
-            "recommends you classify the sample as V-WHITE."
+                "You will now be provided with an automated decision aid to assist you with this task. "
+                "The automation will recommend a classification (either BLACK or WHITE) for each sample. "
+                "The recommended classification will be presented at the top of the display. "
+                "If the aid shows 'BLACK', this means that the automation recommends you classify "
+                "that sample as V-BLACK. If it shows 'WHITE', this means that the automation "
+                "recommends you classify the sample as V-WHITE."
             ),
-
-            # Slide 2
             (
-            "In the event that the automation makes an incorrect recommendation, "
-            "it is essential that you perform the correct action. "
-            "Remember that deciding whether a sample is V-BLACK or V-WHITE "
-            "is your responsibility."
+                "The automation is not perfect and can make incorrect recommendations. "
+                "In the event that the automation makes an incorrect recommendation, "
+                "it is essential that you perform the correct action. "
+                "Remember that deciding whether a sample is V-BLACK or V-WHITE "
+                "is your responsibility."
+            ),
+            (
+                "From now on, trials are grouped into short runs. "
+                "A coloured border around the screen shows which type of run you are in. "
+                "There are three types of run, and each type always has the same border colour. "
+                "The colour stays the same for the whole run."
             ),
         ],
     },
@@ -245,20 +355,16 @@ def copy_block_config(block_cfg):
     return cfg
 
 
-def block_condition_deadline_code(block_cfg) -> str:
-    code = block_cfg.get("CONDITION_DEADLINE_CODE")
-    if code:
-        return code
-    return block_cfg["name"]
+def block_type(block_cfg) -> str:
+    return block_cfg.get("BLOCK_TYPE") or block_cfg["name"]
 
 
-def block_time_pressure_condition(block_cfg):
-    return block_cfg.get("TIME_PRESSURE_CONDITION")
+def is_run_block(block_cfg) -> bool:
+    return block_type(block_cfg) == "RUN"
 
 
-def block_time_pressure_label(block_cfg) -> str:
-    pressure = block_time_pressure_condition(block_cfg)
-    return TIME_PRESSURE_LABELS.get(pressure, "time pressure")
+def is_manual_block(block_cfg) -> bool:
+    return block_type(block_cfg) == "MANUAL"
 
 
 def trial_deadline_ms_for_block(block_cfg):
@@ -272,192 +378,81 @@ def trial_deadline_s_for_block(block_cfg):
     return deadline_ms / 1000.0
 
 
-def output_block_metadata(block_cfg, include_reliability=True):
-    metadata = {
-        "condition_deadline_code": block_condition_deadline_code(block_cfg) if block_cfg else None,
-        "time_pressure_condition": block_time_pressure_condition(block_cfg) if block_cfg else None,
-        "trial_deadline_s": trial_deadline_s_for_block(block_cfg) if block_cfg else None,
-    }
-    if include_reliability:
-        metadata.update({
-            "automation_reliability_pattern": (
-                block_cfg.get("AUTOMATION_RELIABILITY_PATTERN", "none") if block_cfg else None
-            ),
-            "automation_reliability_group": (
-                block_cfg.get("AUTOMATION_RELIABILITY_GROUP", "none") if block_cfg else None
-            ),
-        })
-    return metadata
-
-
-def format_deadline_s(deadline_s) -> str:
-    if deadline_s is None:
-        return "no deadline"
-    if float(deadline_s).is_integer():
-        return str(int(deadline_s))
-    return f"{deadline_s:g}"
-
-
-def format_deadline_duration(deadline_s) -> str:
-    if deadline_s is None:
-        return "no deadline"
-    unit = "second" if float(deadline_s) == 1 else "seconds"
-    return f"{format_deadline_s(deadline_s)} {unit}"
-
-
-def time_pressure_instruction_slide(block_cfg) -> str:
-    deadline_s = trial_deadline_s_for_block(block_cfg)
-    deadline_text = format_deadline_duration(deadline_s)
-    return (
-        f"In this block, each trial has a response deadline of {deadline_text}. "
-        "If you do not respond before the deadline, the trial will be recorded as incorrect. "
-        "Please respond as accurately as possible while staying within the deadline."
-    )
-
-
-def automation_reliability_instruction_slide(reliability_group: str) -> str:
-    if reliability_group == "high":
-        return (
-            "In this block, although the automation is highly reliable, it is not perfect, "
-            "and automation advice errors are unlikely but still possible."
-        )
-
-    if reliability_group == "low":
-        return (
-            "In this block, although the automation is reasonably reliable, it is not perfect, "
-            "and automation advice errors may be relatively common."
-        )
-
-    raise ValueError(
-        f"Unsupported automation reliability group '{reliability_group}'. "
-        f"Valid values: {sorted(AUTOMATION_RELIABILITY_SETTINGS)}"
-    )
-
-
-def counterbalance_cycle_index(participant_id: int) -> int:
-    return (participant_id - 1) % COUNTERBALANCE_CYCLE_N
-
-
-def counterbalance_allocation_for_participant(participant_id: int):
-    cycle_idx = counterbalance_cycle_index(participant_id)
-    row = COUNTERBALANCE_TABLE[cycle_idx]
-    factors = COUNTERBALANCE_FACTOR_ASSIGNMENTS[row["factor_assignment_idx"]]
-    block_order_idx = row["post_calibration_block_order_idx"]
+def output_block_metadata(block_cfg):
+    cfg = block_cfg or {}
     return {
-        "cycle_idx": cycle_idx,
-        "post_calibration_block_order_idx": block_order_idx,
-        "factor_assignment_idx": row["factor_assignment_idx"],
-        "post_calibration_block_order": POST_CALIBRATION_BLOCK_ORDERS[block_order_idx],
-        "calibration_pressure": "LP",
-        **factors,
+        "pilot": int(bool(cfg.get("PILOT"))),
+        "block_type": block_type(cfg) if cfg else None,
+        "counterbalance_row": cfg.get("COUNTERBALANCE_ROW"),
+        "run_order_idx": cfg.get("RUN_ORDER_IDX"),
+        "colour_mapping_idx": cfg.get("COLOUR_MAPPING_IDX"),
+        "run_sequence": cfg.get("RUN_SEQUENCE"),
+        "run_idx": cfg.get("RUN_IDX"),
+        "run_type": cfg.get("RUN_TYPE"),
+        "border_colour": cfg.get("BORDER_COLOUR_NAME"),
+        "aid_acc_hard_setting": cfg.get("AID_ACC_HARD"),
+        "aid_acc_easy_setting": cfg.get("AID_ACC_EASY"),
+        "trial_deadline_s": trial_deadline_s_for_block(cfg) if cfg else None,
     }
 
 
-def post_calibration_block_order_for_participant(participant_id: int):
-    return counterbalance_allocation_for_participant(participant_id)[
-        "post_calibration_block_order"
-    ]
-
-
-def reliability_pattern_for_participant(participant_id: int) -> str:
-    return counterbalance_allocation_for_participant(participant_id)[
-        "reliability_pattern"
-    ]
-
-
-def calibration_pressure_for_participant(participant_id: int) -> str:
-    """
-    Every participant is calibrated under low time pressure.
-    """
-    return "LP"
-
-
-def calibration_condition_deadline_code(pressure: str) -> str:
-    if pressure not in TIME_PRESSURE_DEADLINES_MS:
-        raise ValueError(f"Unsupported calibration pressure condition '{pressure}'.")
-    return f"CAL_{pressure}"
-
-
-def apply_calibration_assignment_to_block(block_cfg, calibration_pressure: str):
+def apply_pilot_settings(block_cfg):
     cfg = copy_block_config(block_cfg)
-    if calibration_pressure not in TIME_PRESSURE_DEADLINES_MS:
-        raise ValueError(
-            f"Unsupported calibration pressure condition '{calibration_pressure}'. "
-            f"Valid values: {sorted(TIME_PRESSURE_DEADLINES_MS)}"
-        )
-
-    cfg["CALIBRATION_TIME_PRESSURE_CONDITION"] = calibration_pressure
-    cfg["CALIBRATION_CONDITION_DEADLINE_CODE"] = calibration_condition_deadline_code(calibration_pressure)
-    cfg["CALIBRATION_TRIAL_DEADLINE_MS"] = TIME_PRESSURE_DEADLINES_MS[calibration_pressure]
+    cfg["PILOT"] = True
+    if block_type(cfg) == "CALIBRATION":
+        cfg["N_WARMUP"] = PILOT_SETTINGS["CALIBRATION_WARMUP_TRIALS"]
+        cfg["N_TRIALS"] = cfg["N_WARMUP"] + PILOT_SETTINGS["CALIBRATION_FIT_TRIALS"]
+    elif block_type(cfg) == "MANUAL":
+        cfg["N_TRIALS"] = PILOT_SETTINGS["MANUAL_N_TRIALS"]
+    elif block_type(cfg) == "RUN":
+        cfg["N_TRIALS"] = PILOT_SETTINGS["RUN_N_TRIALS"]
     return cfg
 
 
-def calibration_time_pressure_condition(block_cfg):
-    return block_cfg.get("CALIBRATION_TIME_PRESSURE_CONDITION")
+def build_blocks_for_participant(participant_id: int, blocks_template=None, pilot=False):
+    """
+    Full session for one participant: CALIBRATION, MANUAL_PRE, RUN01..RUN12,
+    MANUAL_POST, with the participant's run-type order and colour mapping.
+    """
+    templates = {b["name"]: copy_block_config(b) for b in (blocks_template or BLOCKS)}
+    missing = {"CALIBRATION", "MANUAL_PRE", "RUN", "MANUAL_POST"} - set(templates)
+    if missing:
+        raise ValueError(f"Missing block templates: {sorted(missing)}")
 
+    alloc = counterbalance_allocation_for_participant(participant_id)
+    sequence = run_type_sequence(alloc["base_order"])
+    common = {
+        "COUNTERBALANCE_ROW": alloc["counterbalance_row"],
+        "RUN_ORDER_IDX": alloc["run_order_idx"] + 1,
+        "COLOUR_MAPPING_IDX": alloc["colour_mapping_idx"] + 1,
+        "RUN_SEQUENCE": run_sequence_label(sequence),
+    }
 
-def calibration_trial_deadline_ms_for_block(block_cfg):
-    return block_cfg.get("CALIBRATION_TRIAL_DEADLINE_MS")
+    blocks = [dict(templates["CALIBRATION"], **common), dict(templates["MANUAL_PRE"], **common)]
+    occurrences = {t: 0 for t in RUN_TYPE_ORDER}
+    for run_idx, run_type in enumerate(sequence, start=1):
+        colour_name, colour = alloc["colour_mapping"][run_type]
+        acc_hard, acc_easy = RUN_TYPES[run_type]
+        blocks.append(dict(
+            templates["RUN"], **common,
+            name=f"RUN{run_idx:02d}",
+            RUN_IDX=run_idx,
+            RUN_TYPE=run_type,
+            RUN_OCCURRENCE=occurrences[run_type],
+            BORDER_COLOUR_NAME=colour_name,
+            BORDER_COLOUR=colour,
+            AID_ACC_HARD=acc_hard,
+            AID_ACC_EASY=acc_easy,
+        ))
+        occurrences[run_type] += 1
+    blocks.append(dict(templates["MANUAL_POST"], **common))
 
-
-def calibration_trial_deadline_s_for_block(block_cfg):
-    deadline_ms = calibration_trial_deadline_ms_for_block(block_cfg)
-    if deadline_ms is None:
-        return None
-    return deadline_ms / 1000.0
-
-
-def apply_reliability_to_block(block_cfg, reliability_pattern="none", reliability_group=None):
-    cfg = copy_block_config(block_cfg)
-    cfg["AUTOMATION_RELIABILITY_PATTERN"] = reliability_pattern
-
-    if cfg["AUTOMATION_ON"]:
-        if reliability_group is None:
-            if reliability_pattern not in AUTOMATION_RELIABILITY_PATTERNS:
-                raise ValueError(
-                    "Automation blocks require either an explicit reliability group "
-                    f"or one of these reliability patterns: {sorted(AUTOMATION_RELIABILITY_PATTERNS)}"
-                )
-            pressure = block_time_pressure_condition(cfg)
-            reliability_group = AUTOMATION_RELIABILITY_PATTERNS[reliability_pattern][pressure]
-
-        if reliability_group not in AUTOMATION_RELIABILITY_SETTINGS:
-            raise ValueError(
-                f"Unsupported automation reliability group '{reliability_group}'. "
-                f"Valid values: {sorted(AUTOMATION_RELIABILITY_SETTINGS)}"
-            )
-
-        cfg["AUTOMATION_RELIABILITY_GROUP"] = reliability_group
-        cfg["AID_ACCURACY"] = AUTOMATION_RELIABILITY_SETTINGS[reliability_group]
-    else:
-        cfg["AUTOMATION_RELIABILITY_GROUP"] = "none"
-
-    return cfg
-
-
-def transparency_instruction_slide(transparency_level: str) -> str:
-    if transparency_level == "none":
-        return (
-            "In this block, the automated decision aid will display only its recommendation. "
-            "No additional explanation will be shown."
-        )
-
-    if transparency_level == "low":
-        return (
-            "In this block, the automated decision aid will display its recommendation and a brief reason. "
-            "The reason line will state which category the available evidence favors."
-        )
-
-    if transparency_level == "high":
-        return (
-            "In this block, the automated decision aid will display its recommendation, a brief reason, "
-            "a summary of the estimated BLACK and WHITE evidence, and the decision rule used to make the recommendation."
-        )
-
-    raise ValueError(
-        f"Unsupported transparency level '{transparency_level}'. "
-        f"Valid values: {sorted(AID_TRANSPARENCY_LEVELS)}"
-    )
+    blocks = [copy_block_config(b) for b in blocks]
+    for session_idx, block in enumerate(blocks, start=1):
+        block["SESSION_IDX"] = session_idx
+    if pilot:
+        blocks = [apply_pilot_settings(b) for b in blocks]
+    return blocks
 
 
 # -----------------------------
@@ -499,7 +494,7 @@ FIX_THICKNESS_BASE = 2
 
 # Progress bar
 PB_W_BASE, PB_H_BASE = 224, 16
-PB_PAD_BASE          = 18
+PB_PAD_BASE          = 30   # clear of the run border
 
 # Base font sizes
 FONT_TITLE_BASE = 36
@@ -530,37 +525,17 @@ DISH_FILL = (128, 128, 128)   # neutral mid-grey (halfway between black/white)
 DISH_RING = BLACK     # outer ring
 DISH_EDGE = BLACK     # thin edge
 
-# V-BLACK cell proportions
-VBLACK_PROPORTION_LEVELS = [0.40, 0.42, 0.44, 0.46, 0.48, 0.52, 0.54, 0.56, 0.58, 0.60]
-
 # Automated aid onset (relative to dot stimulus onset)
 # 0   = aid appears simultaneously with dot stimulus
 # >0  = aid delayed (ms after dot onset)
 # <0  = aid advanced (ms before dot onset)
 AID_ONSET_MS = 0
-AID_TRANSPARENCY_LEVELS = {"none", "low", "high"}
 
 # -----------------------------
-# Adaptive staircase (manual-only)
+# Stimulus strength bounds (delta = |proportion BLACK - 0.5|)
 # -----------------------------
-DELTA_INIT = 0.20            # starting distance from 0.5 (e.g., 0.20 -> 0.30/0.70)
-DELTA_SD   = 0.01            # sampling SD for trial-wise delta in staircase mode
-DELTA_MIN  = 1/N_DOTS        # hardest allowed (closest to 0.5)
-DELTA_MAX  = 0.25            # easiest allowed
-DELTA_STEP_DOWN = 0.01       # starting (large) down-step
-DELTA_STEP_DOWN_MIN = 0.001  # target min down-step by trial 50
-# Burn-in period with annealing
-BURNIN_TRIALS = 50           # reach DELTA_STEP_DOWN_MIN at trial 50 (inclusive)
-# Calibration summary window
-# None = use all eligible trials after burn-in exclusion
-# int  = use only the most recent N eligible trials after burn-in exclusion
-CALIB_SUMMARY_LAST_N = 150
-
-# -----------------------------
-# Fixed-delta mode (works for automation and manual blocks)
-# -----------------------------
-# FIXED_DELTA_ON = False        # True = ignore staircase + fixed props, use FIXED_DELTA_VALUE
-# FIXED_DELTA_VALUE = 0.10      # e.g., carry over from previous manual staircase block
+DELTA_MIN  = 1/N_DOTS        # hardest allowed (one dot of imbalance)
+DELTA_MAX  = 0.25            # easiest allowed (75/25 split)
 
 # -----------------------------
 # Feedback screen (post-trial)
@@ -572,7 +547,6 @@ FEEDBACK_SLOW_COLOR    = (200, 200, 0)
 
 # Trial timing
 FIXATION_DURATION_MS = 750
-TRIAL_DEADLINE_MS = None
 
 # Brownian motion for dots (per-frame random walk)
 BROWNIAN_STEP_MEAN = 0.001   # pixels per frame (typical step)
@@ -617,10 +591,14 @@ SLIDER_ITEMS_MANUAL = [
     },
 ]
 
-SLIDER_ITEMS_AUTOMATION = [
+SLIDER_ITEMS_RUN = [
+    {
+        "key": "perc_self_correct",
+        "question": "For your responses, what percentage do you think were correct in the preceding run of trials?",
+    },
     {
         "key": "perc_auto_correct",
-        "question": "For the automation's recommendations, what percentage do you think were correct in the preceding block of trials?",
+        "question": "For the automation's recommendations, what percentage do you think were correct in the preceding run of trials?",
     },
 ]
 
@@ -878,7 +856,7 @@ def run_likert_question(
         enabled = slider_moved and elapsed >= min_show_ms
         draw_button(screen, btn_rect, "Continue", font, enabled=enabled)
 
-        pygame.display.flip()
+        flip_display()
         
 def run_questionnaire_intro_screen(screen, clock, font_title, font_body, min_show_ms=250):
     """
@@ -886,7 +864,8 @@ def run_questionnaire_intro_screen(screen, clock, font_title, font_body, min_sho
     """
     title = "AUTOMATED DECISION AID"
     body = (
-        "The following questionnaire relates to your trust in the Automated Decision Aid. "
+        "The following questionnaire relates to your trust in the Automated Decision Aid "
+        "during the run you just completed. "
         "For each item, the scale ranges from strongly disagree to strongly agree. "
         "Please indicate how much you agree or disagree with the following statements "
         "by choosing the appropriate response on the scale."
@@ -955,7 +934,7 @@ def run_questionnaire_intro_screen(screen, clock, font_title, font_body, min_sho
         (WIDTH // 2, prompt_y + prompt_height // 2)
     )
 
-    pygame.display.flip()
+    flip_display()
 
     wait_for_keypress(clock, min_show_ms=min_show_ms)
     
@@ -1014,7 +993,41 @@ def run_postblock_questionnaire(
 # -----------------------------
 def quit_clean():
     pygame.quit()
-    sys.exit()
+    sys.exit(0)
+
+
+# -----------------------------
+# Run border (marks the run type; label-only cue)
+# -----------------------------
+ACTIVE_BORDER_COLOUR = None
+
+
+def set_active_border(colour):
+    """Set (or clear with None) the border drawn on every non-trial screen."""
+    global ACTIVE_BORDER_COLOUR
+    ACTIVE_BORDER_COLOUR = tuple(colour) if colour is not None else None
+
+
+def draw_run_border(surface, colour=None):
+    colour = ACTIVE_BORDER_COLOUR if colour is None else colour
+    if surface is None or colour is None:
+        return
+    pygame.draw.rect(surface, colour, surface.get_rect(), width=max(2, S(RUN_BORDER_WIDTH_BASE)))
+
+
+def flip_display():
+    """
+    Flip the display, first drawing the active run border. Used for every
+    screen except the timed trial frames, which draw their border in
+    draw_trial_frame() before the onset flip.
+    """
+    if ACTIVE_BORDER_COLOUR is not None:
+        try:
+            surface = pygame.display.get_surface()
+        except pygame.error:
+            surface = None
+        draw_run_border(surface)
+    pygame.display.flip()
 
 def _find_font_path(font_filename):
     for d in FONT_DIR_CANDIDATES:
@@ -1262,45 +1275,9 @@ def is_hard_quit_event(event) -> bool:
     # Option on Mac == Alt in pygame
     return bool(mods & (pygame.KMOD_ALT | pygame.KMOD_LALT | pygame.KMOD_RALT))
   
-def build_blocks_for_participant(participant_id: int, blocks_template):
-    """
-    One calibration block is assigned first, then the four post-calibration
-    manual/automation x HP/LP cells are ordered from a full factorial
-    permutation counterbalance.
-    """
-    blocks_by_cell = {
-        (b["TIME_PRESSURE_CONDITION"], b["name"]): copy_block_config(b)
-        for b in blocks_template
-    }
-
-    expected_cells = {("LP", "CALIBRATION")}
-    expected_cells.update(
-        (pressure, block_name)
-        for pressure in TIME_PRESSURE_DEADLINES_MS
-        for block_name in ("MANUAL", "AUTOMATION")
-    )
-    missing_cells = expected_cells - set(blocks_by_cell)
-    if missing_cells:
-        raise ValueError(f"Missing block definitions for cells: {sorted(missing_cells)}")
-
-    reliability_pattern = reliability_pattern_for_participant(participant_id)
-    calibration_pressure = calibration_pressure_for_participant(participant_id)
-    ordered_blocks = []
-    ordered_blocks.append(blocks_by_cell[(calibration_pressure, "CALIBRATION")])
-    for pressure, block_name in post_calibration_block_order_for_participant(participant_id):
-        ordered_blocks.append(blocks_by_cell[(pressure, block_name)])
-
-    return [
-        apply_reliability_to_block(
-            apply_calibration_assignment_to_block(b, calibration_pressure),
-            reliability_pattern=reliability_pattern,
-        )
-        for b in ordered_blocks
-    ]
-
 def key_mapping_for_participant(participant_id: int):
     """
-    Flip key mapping within the 96-participant counterbalancing cycle:
+    Flip key mapping within the 36-participant counterbalancing cycle:
       - standard  (D->BLACK, J->WHITE)
       - flipped   (J->BLACK, D->WHITE)
     """
@@ -1568,8 +1545,17 @@ def run_slider_question_screen(
         enabled = slider_moved and elapsed >= min_show_ms
         draw_button(screen, btn_rect, "Continue", font_body, enabled=enabled)
 
-        pygame.display.flip()
+        flip_display()
         
+
+def slider_items_for_block(block_name, block_cfg=None):
+    btype = block_type(block_cfg) if block_cfg else infer_block_type(block_name)
+    if btype in ("CALIBRATION", "MANUAL"):
+        return SLIDER_ITEMS_MANUAL
+    if btype == "RUN":
+        return SLIDER_ITEMS_RUN
+    return []
+
 
 def run_postblock_slider_questions(
     screen,
@@ -1590,12 +1576,9 @@ def run_postblock_slider_questions(
     if not ENABLE_POSTBLOCK_SLIDERS:
         return []
 
-    if block_name in ("CALIBRATION", "MANUAL"):
-        items = SLIDER_ITEMS_MANUAL
-    elif block_name in ("AUTOMATION", "AUTOMATION1", "AUTOMATION2"):
-        items = SLIDER_ITEMS_AUTOMATION
-    else:
-        return []  # no sliders for other blocks
+    items = slider_items_for_block(block_name, block_cfg)
+    if not items:
+        return []
 
     rows = []
     for i, it in enumerate(items, start=1):
@@ -1678,162 +1661,113 @@ def make_trial_dots(n_dots, vblack_prop, center, radius):
     random.shuffle(dots)
     return dots, n_vblack, n_vwhite
 
-def _delta_csv_matches_metadata(csv_path, time_pressure_condition=None, condition_deadline_code=None):
-    if time_pressure_condition is None and condition_deadline_code is None:
-        return True
-
-    try:
-        with open(csv_path, "r", newline="") as f:
-            reader = csv.DictReader(f)
-            row = next(reader, None)
-    except Exception:
-        return False
-
-    if not row:
-        return False
-    if time_pressure_condition is not None and row.get("time_pressure_condition") != time_pressure_condition:
-        return False
-    if condition_deadline_code is not None and row.get("condition_deadline_code") != condition_deadline_code:
-        return False
-    return True
+def calibration_summary_path(output_dir, participant_id, run_timestamp):
+    return os.path.join(output_dir, f"calibration_p{int(participant_id):03d}_{run_timestamp}_PF.csv")
 
 
-def _latest_delta_csv(
-    output_dir="output",
-    participant_id=None,
-    block_name=None,
-    time_pressure_condition=None,
-    condition_deadline_code=None,
-):
+def find_latest_calibration_file(participant_id, output_dir="output", pilot=False):
     """
-    Returns path to most recent delta_*.csv in output_dir.
-
-    Optional filters:
-      - participant_id: only files starting with f"delta_p{participant_id:03d}_"
-      - block_name: only files containing _{block_name}.csv (e.g., "_CALIBRATION.csv")
-      - time_pressure_condition: only files whose row has this HP/LP value
-      - condition_deadline_code: only files whose row has this condition code
+    Most recent calibration_pNNN_<timestamp>_PF.csv for this participant.
+    Pilot sessions only see pilot calibrations and vice versa.
     """
     if not os.path.isdir(output_dir):
         return None
-
+    prefix = f"calibration_p{int(participant_id):03d}_"
     files = [
         f for f in os.listdir(output_dir)
-        if f.startswith("delta_") and f.endswith(".csv")
+        if f.startswith(prefix) and f.endswith("_PF.csv") and ((PILOT_SUFFIX in f) == bool(pilot))
     ]
-
-    if participant_id is not None:
-        prefix = f"delta_p{int(participant_id):03d}_"
-        files = [f for f in files if f.startswith(prefix)]
-
-    if block_name is not None:
-        files = [f for f in files if f"_{block_name}.csv" in f]
-
-    if time_pressure_condition is not None or condition_deadline_code is not None:
-        files = [
-            f for f in files
-            if _delta_csv_matches_metadata(
-                os.path.join(output_dir, f),
-                time_pressure_condition=time_pressure_condition,
-                condition_deadline_code=condition_deadline_code,
-            )
-        ]
-
     if not files:
         return None
-
-    # Timestamp is YYYYMMDD_HHMMSS so lexicographic sort == chronological
-    files.sort()
+    files.sort()   # YYYYMMDD_HHMMSS timestamps sort chronologically
     return os.path.join(output_dir, files[-1])
 
-def load_delta_distribution_from_csv(csv_path):
-    """
-    Reads delta_block_mean and delta_block_sd from a delta_*.csv file.
-    Returns (mean, sd) as floats, or (None, None) if not available.
-    """
-    try:
-        with open(csv_path, "r", newline="") as f:
-            reader = csv.DictReader(f)
-            row = next(reader, None)
-            if not row:
-                return None, None
 
-            m = row.get("delta_block_mean", None) # observed mean over trials in calibration block
-            s = row.get("delta_block_sd", None) # observed sd over trials in calibration block
-            # s = row.get("delta_sd_setting", None) # use fixed sd (true value used in calibration blocks)
-
-            m = float(m) if m not in (None, "", "None") else None
-            s = float(s) if s not in (None, "", "None") else None
-
-            return m, s
-    except Exception:
-        return None, None
-
-
-def get_latest_calibration_delta_for_participant(participant_id, output_dir="output", time_pressure_condition=None):
-    """
-    Load the most recent CALIBRATION delta summary for this participant.
-    If time_pressure_condition is supplied, only that HP/LP calibration is used.
-
-    Returns:
-        (delta_mean, delta_sd, path)
-    where mean/sd may be None if no usable file exists.
-    """
-    latest_path = _latest_delta_csv(
-        output_dir=output_dir,
-        participant_id=participant_id,
-        block_name="CALIBRATION",
-        time_pressure_condition=time_pressure_condition,
-    )
-
-    if latest_path is None:
-        return None, None, None
-
-    delta_mean, delta_sd = load_delta_distribution_from_csv(latest_path)
-    return delta_mean, delta_sd, latest_path
-
-
-def get_latest_calibration_deltas_by_pressure(participant_id, output_dir="output"):
-    return {
-        pressure: get_latest_calibration_delta_for_participant(
-            participant_id,
-            output_dir=output_dir,
-            time_pressure_condition=pressure,
-        )
-        for pressure in TIME_PRESSURE_DEADLINES_MS
+def load_calibration_summary(csv_path):
+    with open(csv_path, "r", newline="") as handle:
+        row = next(csv.DictReader(handle), None)
+    if not row:
+        raise ValueError(f"Calibration file is empty: {csv_path}")
+    calibration = {
+        "delta_hard": float(row["delta_hard"]),
+        "delta_easy": float(row["delta_easy"]),
+        "easy_capped": int(float(row["easy_capped"])),
+        "source": "file",
+        "path": csv_path,
     }
+    for key in ("delta_hard", "delta_easy"):
+        if not (DELTA_MIN - 1e-12 <= calibration[key] <= DELTA_MAX + 1e-12):
+            raise ValueError(f"{key}={calibration[key]} outside [{DELTA_MIN}, {DELTA_MAX}] in {csv_path}")
+    return calibration
+
+
+def resolve_saved_calibration(participant_id, output_dir="output", pilot=False):
+    """
+    Calibration for sessions that do not start with CALIBRATION (restarts and
+    single-block runs). Falls back to population medians, flagged in the data
+    as calibration_source = "fallback".
+    """
+    path = find_latest_calibration_file(participant_id, output_dir=output_dir, pilot=pilot)
+    if path is not None:
+        calibration = load_calibration_summary(path)
+        print(
+            f"[CALIBRATION] Loaded participant {participant_id} levels from {path}: "
+            f"hard={calibration['delta_hard']:.4f}, easy={calibration['delta_easy']:.4f}, "
+            f"easy_capped={calibration['easy_capped']}"
+        )
+        return calibration
+    print(
+        f"[CALIBRATION WARNING] No calibration file for participant {participant_id}"
+        f"{' (pilot)' if pilot else ''} in {output_dir}; using population fallback levels "
+        f"hard={FALLBACK_DELTA_HARD:.4f}, easy={FALLBACK_DELTA_EASY:.4f}."
+    )
+    return {
+        "delta_hard": FALLBACK_DELTA_HARD,
+        "delta_easy": FALLBACK_DELTA_EASY,
+        "easy_capped": None,
+        "source": "fallback",
+        "path": None,
+    }
+
+
+def make_calibration_questplus(prior_file=None, seed=None):
+    prior_file = QP_PRIOR_FILE if prior_file is None else prior_file
+    if os.path.exists(prior_file):
+        alphas, betas, lapses, prior, _meta = questplus_np.load_prior(prior_file)
+        prior_source = os.path.basename(prior_file)
+    else:
+        print(f"[CALIBRATION WARNING] Prior file {prior_file} not found; using the diffuse prior.")
+        alphas, betas, lapses = questplus_np.default_param_grids()
+        prior = questplus_np.diffuse_prior(alphas, betas, lapses)
+        prior_source = "diffuse"
+    qp = questplus_np.QuestPlus(
+        alphas=alphas,
+        betas=betas,
+        lapses=lapses,
+        prior=prior,
+        selection=QP_SELECTION,
+        n_best=QP_N_BEST,
+        targets=(HARD_TARGET_ACCURACY, EASY_TARGET_ACCURACY),
+        rng=np.random.default_rng(seed),
+    )
+    qp.prior_source = prior_source
+    return qp
   
   
 def clamp(x, lo, hi):
     return lo if x < lo else hi if x > hi else x
 
-def sample_delta_from_mean(delta_mean, delta_sd):
-    d = random.gauss(delta_mean, delta_sd)
-    return clamp(d, DELTA_MIN, DELTA_MAX)
-
-def pick_vblack_prop_from_delta(delta):
+def pick_vblack_prop_from_delta(delta, stimulus=None):
     """
-    Returns V-BLACK proportion (BLACK) as 0.5 +/- delta, with random sign to balance labels.
+    V-BLACK proportion 0.5 +/- delta. The sign follows the planned stimulus
+    (BLACK -> more black dots); with no plan it is random.
     """
-    sign = 1 if random.random() < 0.5 else -1
-    p = 0.5 + sign * delta
-    # keep safely away from 0/1 boundaries
-    return clamp(p, 0.001, 0.999)
-
-def burnin_step_down(trial_in_block_1based, step_start, step_min, burnin_trials):
-    """
-    Linearly decreases step_start -> step_min over trials 1..burnin_trials.
-    From trial burnin_trials onward, returns step_min.
-    """
-    if burnin_trials <= 1:
-        return step_min
-
-    t = max(1, int(trial_in_block_1based))
-    if t >= burnin_trials:
-        return step_min
-
-    frac = (t - 1) / (burnin_trials - 1)   # 0 at trial 1, 1 at trial burnin_trials
-    return step_start + frac * (step_min - step_start)
+    delta = clamp(delta, DELTA_MIN, DELTA_MAX)
+    if stimulus is None:
+        sign = 1 if random.random() < 0.5 else -1
+    else:
+        sign = 1 if stimulus == "BLACK" else -1
+    return clamp(0.5 + sign * delta, 0.001, 0.999)
 
 # Smooth Brownian motion update for dots
 def update_dots(dots, center, radius):
@@ -2021,7 +1955,7 @@ def run_participant_number_screen(screen, clock, font) -> Dict[str, Any]:
 
         draw_text(screen, font, "Continue", label_col, btn_rect.center)
 
-        pygame.display.flip()
+        flip_display()
 
 
 def draw_participant_number_screen_state(screen, font, entry="", active=True, cursor_on=True):
@@ -2286,7 +2220,8 @@ def draw_block_complete_screen_state(screen, font_body, block_name, block_cfg=No
 def draw_questionnaire_intro_screen_state(screen, font_title, font_body):
     title = "AUTOMATED DECISION AID"
     body = (
-        "The following questionnaire relates to your trust in the Automated Decision Aid. "
+        "The following questionnaire relates to your trust in the Automated Decision Aid "
+        "during the run you just completed. "
         "For each item, the scale ranges from strongly disagree to strongly agree. "
         "Please indicate how much you agree or disagree with the following statements "
         "by choosing the appropriate response on the scale."
@@ -2659,36 +2594,38 @@ def run_instructions(screen, font_title, font_body, font_body_bold, clock,
 
         draw_button(screen, btn_rect, "Continue", font_body, enabled=enabled)
 
-        pygame.display.flip()
+        flip_display()
   
   
+def infer_block_type(block_name: str) -> str:
+    if block_name.startswith("RUN"):
+        return "RUN"
+    if block_name.startswith("MANUAL"):
+        return "MANUAL"
+    return block_name
+
+
 def get_block_instruction_payload(block_name: str, block_cfg=None) -> dict:
     """
-    Returns {"title": str, "slides": list[str]}
+    Returns {"title": str, "slides": list[str]}. Block-specific entries
+    (e.g. MANUAL_POST) take precedence over the block-type entry.
     """
-    if block_name in BLOCK_INSTRUCTIONS:
-        payload = dict(BLOCK_INSTRUCTIONS[block_name])
-        slides = list(payload.get("slides", [payload.get("body", "")]))
-
-        if block_cfg is not None and block_name == "AUTOMATION":
-            reliability_group = block_cfg.get("AUTOMATION_RELIABILITY_GROUP", "none")
-            slides = slides[:1] + [automation_reliability_instruction_slide(reliability_group)] + slides[1:]
-
-        if block_cfg is not None:
-            time_pressure_slide = time_pressure_instruction_slide(block_cfg)
-            if block_name == "CALIBRATION" and slides:
-                slides = [f"{slides[0]}\n\n{time_pressure_slide}"] + slides[1:]
-            else:
-                slides = [time_pressure_slide] + slides
-
-        payload["slides"] = slides
-
-        return payload
-
+    key = block_name if block_name in BLOCK_INSTRUCTIONS else (
+        block_type(block_cfg) if block_cfg else infer_block_type(block_name)
+    )
+    if key in BLOCK_INSTRUCTIONS:
+        payload = BLOCK_INSTRUCTIONS[key]
+        return {"title": payload["title"], "slides": list(payload["slides"])}
     return {"title": f"{block_name} BLOCK", "slides": ["Instructions"]}
   
   
 def block_title(block_name: str, block_cfg=None) -> str:
+    btype = block_type(block_cfg) if block_cfg else infer_block_type(block_name)
+    if btype == "RUN":
+        run_idx = (block_cfg or {}).get("RUN_IDX")
+        if run_idx is None and block_name[3:].isdigit():
+            run_idx = int(block_name[3:])
+        return f"RUN {run_idx} OF {N_RUNS}" if run_idx else "RUN"
     return get_block_instruction_payload(block_name, block_cfg=block_cfg)["title"]
   
 
@@ -2782,7 +2719,7 @@ def run_block_instructions(
 
                 draw_button(screen, btn_rect, "Continue", font_body, enabled=enabled)
 
-                pygame.display.flip()
+                flip_display()
                 continue
 
             break
@@ -2840,7 +2777,7 @@ def show_feedback_screen(
              HEIGHT // 2 + img.get_height() // 2 + S(16))
         )
 
-        pygame.display.flip()
+        flip_display()
 
 
 def press_any_key_screen(
@@ -2858,7 +2795,7 @@ def press_any_key_screen(
     """
     screen.fill(bg_color)
     draw_text(screen, font, msg, text_color, (WIDTH // 2, HEIGHT // 2))
-    pygame.display.flip()
+    flip_display()
 
     wait_for_keypress(clock, min_show_ms=min_show_ms)
 
@@ -2887,7 +2824,7 @@ def fixation_cross_screen(screen, clock, ms):
             thickness=FIX_THICKNESS
         )
 
-        pygame.display.flip()
+        flip_display()
 
 
 def draw_trial_prompt_stacked(screen, font_small, y_pos, key_black_name: str, key_white_name: str):
@@ -2955,8 +2892,9 @@ def draw_trial_prompt_stacked(screen, font_small, y_pos, key_black_name: str, ke
     screen.blit(rb_img, (right_x + (right_w - rb_img.get_width()) // 2, y_bottom))
 
 
-def make_aid_recommendation(stimulus, accuracy):
-    if random.random() < accuracy:
+def make_aid_recommendation(stimulus, aid_correct):
+    """Aid label for a trial whose correctness was fixed by the run schedule."""
+    if aid_correct:
         return stimulus, True
     other = "WHITE" if stimulus == "BLACK" else "BLACK"
     return other, False
@@ -2964,46 +2902,25 @@ def make_aid_recommendation(stimulus, accuracy):
 
 def draw_aid_recommendation_top_center(
     screen,
-    font_label,   # small font for "RECOMMENDATION:"
+    font_label,   # small font for "AID JUDGES:"
     font_main,    # large font for recommendation
     rec_label,
     show_value=True,
-    transparency_level="none",
-    evidence_black_pct=None,
-    evidence_white_pct=None,
     dish_top_limit=None,
 ):
     cx = WIDTH // 2
-    top_padding = S(8)
+    top_padding = S(RUN_BORDER_WIDTH_BASE + 12)   # clear of the run border
     line_gap = max(1, S(4))
-    detail_font = load_font(FONT_LIGHT, max(10, S(FONT_SMALL_BASE - 1)))
 
     img_label = font_label.render("AID JUDGES:", True, WHITE)
     img_main = None
-    detail_imgs = []
-
     if show_value:
-        phrase = f"{rec_label}"
         col = MASKED_AID_COLOR if rec_label == MASKED_AID_LABEL else COLOR_TOKENS_AID.get(rec_label, WHITE)
-        img_main = font_main.render(phrase, True, col)
-
-        detail_lines = []
-        if transparency_level in ("low", "high"):
-            detail_lines.append(f"Reason: The available evidence favors {rec_label}")
-
-        if transparency_level == "high":
-            detail_lines.append(
-                f"Basis: Stimulus scan estimates {evidence_black_pct:.1f}% BLACK and {evidence_white_pct:.1f}% WHITE"
-            )
-            detail_lines.append("Decision rule: Choose the higher-evidence category")
-
-        detail_imgs = [detail_font.render(line, True, WHITE) for line in detail_lines]
+        img_main = font_main.render(f"{rec_label}", True, col)
 
     total_height = img_label.get_height()
     if img_main is not None:
         total_height += line_gap + img_main.get_height()
-    if detail_imgs:
-        total_height += len(detail_imgs) * line_gap + sum(img.get_height() for img in detail_imgs)
 
     y0 = top_padding
     if dish_top_limit is not None:
@@ -3014,128 +2931,63 @@ def draw_aid_recommendation_top_center(
     screen.blit(img_label, (cx - img_label.get_width() // 2, y0))
 
     value_rect = None
-    detail_rects = []
     if img_main is not None:
-        current_y = y0 + img_label.get_height() + line_gap
-        value_rect = img_main.get_rect(midtop=(cx, current_y))
+        value_rect = img_main.get_rect(midtop=(cx, y0 + img_label.get_height() + line_gap))
         screen.blit(img_main, value_rect)
-        current_y = value_rect.bottom + line_gap
-
-        for detail_img in detail_imgs:
-            if transparency_level == "low":
-                detail_rect = detail_img.get_rect(midtop=(cx, current_y))
-            else:
-                detail_rect = detail_img.get_rect(midtop=(cx, current_y))
-            screen.blit(detail_img, detail_rect)
-            detail_rects.append(detail_rect)
-            current_y = detail_rect.bottom + line_gap
 
     return {
         "label_rect": img_label.get_rect(midtop=(cx, y0)),
         "value_rect": value_rect,
-        "detail_rects": detail_rects,
+        "detail_rects": [],
     }
 
 
-def parse_cli_args():
-    parser = argparse.ArgumentParser()
+def parse_cli_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Virus detection task: QUEST+ calibration, manual checks and 12 aided runs.",
+    )
     parser.add_argument(
         "--block",
         type=str,
         default=None,
-        help="Run only a selected block. Valid values: CALIBRATION, MANUAL, AUTOMATION",
+        help="Run only this block of the participant's session: "
+             f"{', '.join(SESSION_BLOCK_NAMES)}.",
     )
     parser.add_argument(
-        "--deadline-s",
-        type=float,
-        default=None,
-        help="Select the 1s or 3s pressure variant when --block has multiple deadlines.",
-    )
-    parser.add_argument(
-        "--reliability-group",
+        "--start-block",
         type=str,
-        choices=sorted(AUTOMATION_RELIABILITY_SETTINGS),
         default=None,
-        help="Automation reliability group for single-block AUTOMATION runs.",
+        help="Resume the participant's session from this block (inclusive), e.g. RUN05 after a crash.",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--pilot",
+        action="store_true",
+        help="Short end-to-end session (60 calibration, 20-trial manual blocks, 10-trial runs); "
+             f"output files are suffixed {PILOT_SUFFIX}.",
+    )
+    args = parser.parse_args(argv)
 
-    if args.block is not None:
-        args.block = args.block.upper()
-
-    if args.deadline_s is not None and args.block is None:
-        parser.error("--deadline-s requires --block")
-    if args.reliability_group is not None and args.block is None:
-        parser.error("--reliability-group requires --block")
-    if args.reliability_group is not None and args.block != "AUTOMATION":
-        parser.error("--reliability-group can only be used with --block AUTOMATION")
-
+    for attr in ("block", "start_block"):
+        value = getattr(args, attr)
+        if value is not None:
+            value = value.upper()
+            if value not in SESSION_BLOCK_NAMES:
+                parser.error(f"--{attr.replace('_', '-')} must be one of: {', '.join(SESSION_BLOCK_NAMES)}")
+            setattr(args, attr, value)
+    if args.block is not None and args.start_block is not None:
+        parser.error("use either --block or --start-block, not both")
     return args
   
 
-def select_single_block(block_name: str, blocks_template, participant_id: int, deadline_s=None, reliability_group=None):
-    """
-    Return block configs matching block_name and, when needed, deadline_s.
-    Raises a clear error if the block is not available in BLOCKS.
-    """
-    matches = [copy_block_config(b) for b in blocks_template if b["name"] == block_name]
-
-    if not matches:
-        available = sorted(set(b["name"] for b in blocks_template))
-        raise ValueError(
-            f"Unknown block '{block_name}'. Available blocks in this script: {available}"
-        )
-
-    if deadline_s is not None:
-        matches = [
-            b for b in matches
-            if trial_deadline_s_for_block(b) == float(deadline_s)
-        ]
-        if not matches:
-            available = sorted(
-                set(
-                    format_deadline_s(trial_deadline_s_for_block(b))
-                    for b in blocks_template
-                    if b["name"] == block_name
-                )
-            )
-            raise ValueError(
-                f"No {block_name} block has a {format_deadline_s(deadline_s)}s deadline. "
-                f"Available deadlines for this block: {available}"
-            )
-
-    if len(matches) > 1:
-        available = sorted(
-            set(format_deadline_s(trial_deadline_s_for_block(b)) for b in matches)
-        )
-        raise ValueError(
-            f"Block '{block_name}' has multiple deadline variants. "
-            f"Pass --deadline-s with one of: {available}"
-        )
-
-    if matches[0]["AUTOMATION_ON"] and reliability_group is None:
-        raise ValueError(
-            "Single-block AUTOMATION runs require --reliability-group "
-            f"with one of: {sorted(AUTOMATION_RELIABILITY_SETTINGS)}"
-        )
-
-    calibration_pressure = calibration_pressure_for_participant(participant_id)
-    if matches[0]["name"] == "CALIBRATION" and block_time_pressure_condition(matches[0]) != calibration_pressure:
-        assigned_deadline_s = TIME_PRESSURE_DEADLINES_MS[calibration_pressure] / 1000.0
-        raise ValueError(
-            f"Participant {participant_id} is assigned to {calibration_pressure} calibration "
-            f"({format_deadline_s(assigned_deadline_s)}s). "
-            "Run the 3s LP calibration deadline for this participant."
-        )
-
-    reliability_pattern = "single_block" if matches[0]["AUTOMATION_ON"] else "none"
-    return [
-        apply_reliability_to_block(
-            apply_calibration_assignment_to_block(matches[0], calibration_pressure),
-            reliability_pattern=reliability_pattern,
-            reliability_group=reliability_group,
-        )
-    ]
+def select_session_blocks(participant_id: int, block=None, start_block=None, pilot=False):
+    """The participant's session, optionally one block or from a resume point."""
+    blocks = build_blocks_for_participant(participant_id, pilot=pilot)
+    names = [b["name"] for b in blocks]
+    if block is not None:
+        return [blocks[names.index(block)]]
+    if start_block is not None:
+        return blocks[names.index(start_block):]
+    return blocks
 
 
 def create_display_surface():
@@ -3180,136 +3032,106 @@ def load_ui_fonts():
 
 
 def choose_blocks_to_run(args, participant_id):
-    if args.block is not None:
-        blocks_to_run = select_single_block(
-            args.block,
-            BLOCKS,
-            participant_id=participant_id,
-            deadline_s=args.deadline_s,
-            reliability_group=args.reliability_group,
-        )
-        print(
-            "[SINGLE BLOCK MODE]",
-            participant_id,
-            "->",
-            [block_condition_deadline_code(b) for b in blocks_to_run],
-            f"(calibration={blocks_to_run[0]['CALIBRATION_TIME_PRESSURE_CONDITION']}, "
-            f"pattern={blocks_to_run[0]['AUTOMATION_RELIABILITY_PATTERN']}, "
-            f"reliability={blocks_to_run[0]['AUTOMATION_RELIABILITY_GROUP']})",
-        )
-        return blocks_to_run
-
-    blocks_to_run = build_blocks_for_participant(participant_id, BLOCKS)
-    print(
-        "[BLOCK ORDER]",
+    blocks_to_run = select_session_blocks(
         participant_id,
-        "->",
-        [block_condition_deadline_code(b) for b in blocks_to_run],
-        f"(calibration={blocks_to_run[0]['CALIBRATION_TIME_PRESSURE_CONDITION']}, "
-        f"pattern={blocks_to_run[0]['AUTOMATION_RELIABILITY_PATTERN']})",
+        block=getattr(args, "block", None),
+        start_block=getattr(args, "start_block", None),
+        pilot=bool(getattr(args, "pilot", False)),
     )
+    alloc = counterbalance_allocation_for_participant(participant_id)
+    colours = ", ".join(f"{t}={alloc['colour_mapping'][t][0]}" for t in RUN_TYPE_ORDER)
+    print(
+        "[SESSION]",
+        participant_id,
+        f"counterbalance row {alloc['counterbalance_row']}/{COUNTERBALANCE_CYCLE_N}:",
+        f"runs {run_sequence_label(run_type_sequence(alloc['base_order']))}; {colours}",
+        "(pilot)" if getattr(args, "pilot", False) else "",
+    )
+    print("[BLOCK ORDER]", [b["name"] for b in blocks_to_run])
     return blocks_to_run
 
 
-def resolve_difficulty_mode(block_cfg):
-    if block_cfg["FIXED_DELTA_ON"]:
-        return "fixed_delta"
-    if (not block_cfg["AUTOMATION_ON"]) and block_cfg["STAIRCASE_ON"]:
-        return "staircase"
-    return "fixed_props"
-
-
-def resolve_fixed_delta_source(block_cfg, participant_id, fixed_delta_value, current_calibration, previous_calibration):
-    block_name = block_cfg["name"]
-    pressure = block_time_pressure_condition(block_cfg)
-    calibration_pressure = calibration_time_pressure_condition(block_cfg)
-    calib_delta_mean, calib_delta_sd = current_calibration
-    prev_calib_delta_mean, prev_calib_delta_sd, prev_calib_delta_path = previous_calibration
-
-    if calib_delta_mean is not None and calib_delta_sd is not None:
-        print(
-            f"[{block_name} {pressure}] Using current {calibration_pressure} CALIBRATION delta "
-            f"(mean={calib_delta_mean}, sd={calib_delta_sd})"
-        )
-        return calib_delta_mean, calib_delta_sd
-
-    if prev_calib_delta_mean is not None and prev_calib_delta_sd is not None:
-        print(
-            f"[{block_name} {pressure}] Using most recent prior {calibration_pressure} CALIBRATION delta for participant "
-            f"{participant_id} from {prev_calib_delta_path} "
-            f"(mean={prev_calib_delta_mean}, sd={prev_calib_delta_sd})"
-        )
-        return prev_calib_delta_mean, prev_calib_delta_sd
-
-    print(
-        f"[{block_name} {pressure}] No {calibration_pressure} CALIBRATION delta found for participant {participant_id}; "
-        f"falling back to FIXED_DELTA_VALUE={fixed_delta_value}, sd=0.0"
-    )
-    return fixed_delta_value, 0.0
-
-
-def prepare_block_state(block_cfg, participant_id, current_calibration, previous_calibration):
-    difficulty_mode = resolve_difficulty_mode(block_cfg)
-    transparency = block_cfg.get("AID_TRANSPARENCY", "none")
-    if transparency not in AID_TRANSPARENCY_LEVELS:
-        raise ValueError(
-            f"Unsupported AID_TRANSPARENCY '{transparency}' for block '{block_cfg['name']}'. "
-            f"Valid values: {sorted(AID_TRANSPARENCY_LEVELS)}"
-        )
-    fixed_delta_mean = None
-    fixed_delta_sd = None
-
-    if difficulty_mode == "fixed_delta":
-        fixed_delta_mean, fixed_delta_sd = resolve_fixed_delta_source(
-            block_cfg=block_cfg,
-            participant_id=participant_id,
-            fixed_delta_value=block_cfg["FIXED_DELTA_VALUE"],
-            current_calibration=current_calibration,
-            previous_calibration=previous_calibration,
-        )
-
-    if difficulty_mode == "fixed_props":
-        vblack_props = [random.choice(VBLACK_PROPORTION_LEVELS) for _ in range(block_cfg["N_TRIALS"])]
-        random.shuffle(vblack_props)
-    else:
-        vblack_props = None
-
-    delta_step_up = DELTA_STEP_DOWN * (block_cfg["TARGET_ACC"] / (1.0 - block_cfg["TARGET_ACC"]))
-
-    return {
-        "difficulty_mode": difficulty_mode,
-        "fixed_delta_mean": fixed_delta_mean,
-        "fixed_delta_sd": fixed_delta_sd,
-        "aid_transparency": transparency,
-        "vblack_props": vblack_props,
-        "delta_mean": DELTA_INIT,
-        "deltas_realised": [],
-        "delta_step_up_setting": delta_step_up,
+def prepare_block_state(block_cfg, calibration=None, rng=random, qp_seed=None):
+    """
+    Trial plan for one block. Every plan entry has difficulty, stimulus,
+    is_warmup, delta and aid_correct_planned. CALIBRATION deltas after the
+    warm-up are chosen trial by trial by QUEST+ (block_state["next_delta"]).
+    """
+    btype = block_type(block_cfg)
+    n_trials = int(block_cfg["N_TRIALS"])
+    state = {
+        "block_type": btype,
+        "calibration": calibration,
+        "qp": None,
+        "next_delta": None,
+        "n_fit_trials": 0,
+        "fit_correct": [],
+        "trial_plan": None,
     }
+
+    if btype == "CALIBRATION":
+        n_warmup = min(int(block_cfg.get("N_WARMUP") or 0), n_trials)
+        warmup = calibration_warmup_deltas(n_warmup)
+        colours = build_calibration_colours(n_trials, rng=rng)
+        state["trial_plan"] = [
+            {
+                "difficulty": "warmup" if i < n_warmup else "calibration",
+                "stimulus": colours[i],
+                "is_warmup": i < n_warmup,
+                "delta": warmup[i] if i < n_warmup else None,
+                "aid_correct_planned": None,
+            }
+            for i in range(n_trials)
+        ]
+        state["qp"] = make_calibration_questplus(seed=qp_seed)
+        state["next_delta"] = state["qp"].next_stim()
+        return state
+
+    if calibration is None:
+        raise ValueError(f"Block {block_cfg['name']} needs calibrated hard/easy levels.")
+    deltas = {"hard": calibration["delta_hard"], "easy": calibration["delta_easy"]}
+    if btype == "RUN":
+        plan = build_run_schedule(block_cfg["RUN_TYPE"], block_cfg["RUN_OCCURRENCE"], n_trials, rng=rng)
+    else:
+        plan = build_manual_schedule(n_trials, rng=rng)
+    for item in plan:
+        item["is_warmup"] = False
+        item["delta"] = deltas[item["difficulty"]]
+    state["trial_plan"] = plan
+    return state
 
 
 def show_block_intro(screen, clock, fonts, block_cfg, key_black_name, key_white_name):
-    run_instructions(
-        screen,
-        fonts["title"],
-        fonts["body"],
-        fonts["body_bold"],
-        clock,
-        key_black_name,
-        key_white_name,
-        min_show_ms=250,
-    )
+    """
+    Full task reminder + block slides when block_cfg["SHOW_FULL_INTRO"] (first
+    block of a session, CALIBRATION and the first aided run); manual blocks
+    always get their block slide; later runs go straight to the begin screen.
+    The run border appears from the begin screen onward.
+    """
+    show_full = block_cfg.get("SHOW_FULL_INTRO", True)
+    if show_full:
+        run_instructions(
+            screen,
+            fonts["title"],
+            fonts["body"],
+            fonts["body_bold"],
+            clock,
+            key_black_name,
+            key_white_name,
+            min_show_ms=250,
+        )
+    if show_full or not is_run_block(block_cfg):
+        run_block_instructions(
+            screen=screen,
+            font_title=fonts["title"],
+            font_body=fonts["body"],
+            clock=clock,
+            block_name=block_cfg["name"],
+            block_cfg=block_cfg,
+            min_show_ms=250,
+        )
 
-    run_block_instructions(
-        screen=screen,
-        font_title=fonts["title"],
-        font_body=fonts["body"],
-        clock=clock,
-        block_name=block_cfg["name"],
-        block_cfg=block_cfg,
-        min_show_ms=250,
-    )
-
+    set_active_border(block_cfg.get("BORDER_COLOUR") if is_run_block(block_cfg) else None)
     screen.fill(BG_INSTRUCTIONS)
     draw_center_lines(
         screen,
@@ -3320,26 +3142,18 @@ def show_block_intro(screen, clock, fonts, block_cfg, key_black_name, key_white_
         line_spacing=S(14),
         vert_center=True,
     )
-    pygame.display.flip()
+    flip_display()
     wait_for_keypress(clock, min_show_ms=250)
     fixation_cross_screen(screen, clock, FIXATION_DURATION_MS)
 
 
 def pick_trial_vblack_prop(block_state, trial_index):
-    difficulty_mode = block_state["difficulty_mode"]
-    if difficulty_mode == "fixed_props":
-        return block_state["vblack_props"][trial_index], None
-
-    if difficulty_mode == "fixed_delta":
-        delta_realised = sample_delta_from_mean(
-            block_state["fixed_delta_mean"],
-            block_state["fixed_delta_sd"],
-        )
-        return pick_vblack_prop_from_delta(delta_realised), delta_realised
-
-    delta_realised = sample_delta_from_mean(block_state["delta_mean"], DELTA_SD)
-    block_state["deltas_realised"].append(delta_realised)
-    return pick_vblack_prop_from_delta(delta_realised), delta_realised
+    """Returns (vblack_prop, delta_used) for this trial of the block plan."""
+    item = block_state["trial_plan"][trial_index]
+    if block_state["block_type"] == "CALIBRATION" and not item["is_warmup"]:
+        item["delta"] = block_state["next_delta"]
+    delta = item["delta"]
+    return pick_vblack_prop_from_delta(delta, item["stimulus"]), delta
 
 
 def draw_trial_frame(screen, dot_layer, dots, center, aid_payload, ui_payload, ms_left=None):
@@ -3384,9 +3198,6 @@ def draw_trial_frame(screen, dot_layer, dots, center, aid_payload, ui_payload, m
             fonts["aid"],
             aid_payload["label"],
             show_value=aid_payload["visible"],
-            transparency_level=aid_payload["transparency_level"],
-            evidence_black_pct=aid_payload["evidence_black_pct"],
-            evidence_white_pct=aid_payload["evidence_white_pct"],
             dish_top_limit=center[1] - DISH_RADIUS,
         )
     elif aid_payload["mode"] == "masked":
@@ -3396,9 +3207,11 @@ def draw_trial_frame(screen, dot_layer, dots, center, aid_payload, ui_payload, m
             fonts["aid"],
             rec_label=MASKED_AID_LABEL,
             show_value=True,
-            transparency_level="none",
             dish_top_limit=center[1] - DISH_RADIUS,
         )
+
+    if ui_payload.get("border_colour") is not None:
+        draw_run_border(screen, ui_payload["border_colour"])
 
 
 def maybe_run_advanced_aid_phase(screen, clock, aid_payload, ui_payload, aid_onset_ms, now):
@@ -3425,10 +3238,9 @@ def maybe_run_advanced_aid_phase(screen, clock, aid_payload, ui_payload, aid_ons
             ui_payload["fonts"]["aid"],
             aid_payload["label"],
             show_value=True,
-            transparency_level=aid_payload["transparency_level"],
-            evidence_black_pct=aid_payload["evidence_black_pct"],
-            evidence_white_pct=aid_payload["evidence_white_pct"],
         )
+        if ui_payload.get("border_colour") is not None:
+            draw_run_border(screen, ui_payload["border_colour"])
 
         pygame.display.flip()
         if pre_aid_onset_perf is None:
@@ -3437,31 +3249,27 @@ def maybe_run_advanced_aid_phase(screen, clock, aid_payload, ui_payload, aid_ons
     return True, pre_aid_onset_perf
 
 
-def update_staircase_state(block_state, is_correct, trial_in_block, target_acc):
-    if block_state["difficulty_mode"] != "staircase":
-        return None, None
-
-    step_down_now = burnin_step_down(
-        trial_in_block_1based=trial_in_block,
-        step_start=DELTA_STEP_DOWN,
-        step_min=DELTA_STEP_DOWN_MIN,
-        burnin_trials=BURNIN_TRIALS,
-    )
-    step_up_now = step_down_now * (target_acc / (1.0 - target_acc))
-
-    if is_correct:
-        block_state["delta_mean"] = max(DELTA_MIN, block_state["delta_mean"] - step_down_now)
-    else:
-        block_state["delta_mean"] = min(DELTA_MAX, block_state["delta_mean"] + step_up_now)
-
-    return step_down_now, step_up_now
+def update_calibration_state(block_state, trial_index, delta_used, correct):
+    """
+    QUEST+ update after a CALIBRATION trial (outside the response-timing
+    window). Warm-up trials are not fitted. Timeouts count as errors.
+    """
+    if block_state["block_type"] != "CALIBRATION":
+        return
+    if block_state["trial_plan"][trial_index]["is_warmup"]:
+        return
+    block_state["qp"].update(delta_used, bool(correct))
+    block_state["n_fit_trials"] += 1
+    block_state["fit_correct"].append(bool(correct))
+    block_state["next_delta"] = block_state["qp"].next_stim()
 
 
 def build_trial_row(participant_id, run_timestamp, keymap, block_name, block_idx, trial_number,
-                    global_trial_index, block_cfg, block_state, trial_data, feedback_msg,
-                    delta_realised, step_down_now, step_up_now):
-    difficulty_mode = block_state["difficulty_mode"]
+                    global_trial_index, block_cfg, block_state, trial_data, feedback_msg, delta_used):
     response = trial_data["response"]
+    plan_item = block_state["trial_plan"][trial_number - 1]
+    calibration = block_state.get("calibration") or {}
+    is_calibration = block_state["block_type"] == "CALIBRATION"
 
     return {
         "participant_id": participant_id,
@@ -3474,19 +3282,19 @@ def build_trial_row(participant_id, run_timestamp, keymap, block_name, block_idx
         **output_block_metadata(block_cfg),
         "trial": trial_number,
         "global_trial": global_trial_index,
-        "difficulty_mode": difficulty_mode,
-        "delta_fixed_mean": block_state["fixed_delta_mean"] if difficulty_mode == "fixed_delta" else None,
-        "delta_fixed_sd": block_state["fixed_delta_sd"] if difficulty_mode == "fixed_delta" else None,
-        "delta_stair_realised": delta_realised if difficulty_mode == "staircase" else None,
-        "delta_stair_mean": block_state["delta_mean"] if difficulty_mode == "staircase" else None,
-        "delta_step_down_used": step_down_now if difficulty_mode == "staircase" else None,
-        "delta_step_up_used": step_up_now if difficulty_mode == "staircase" else None,
+        "difficulty": plan_item["difficulty"],
+        "delta_used": delta_used,
+        "delta_hard": None if is_calibration else calibration.get("delta_hard"),
+        "delta_easy": None if is_calibration else calibration.get("delta_easy"),
+        "easy_capped": None if is_calibration else calibration.get("easy_capped"),
+        "calibration_source": None if is_calibration else calibration.get("source"),
+        "qp_is_warmup": int(plan_item["is_warmup"]) if is_calibration else None,
+        "qp_delta_chosen": delta_used if is_calibration and not plan_item["is_warmup"] else None,
         "vblack_prop": trial_data["vblack_prop"],
         "n_vblack": trial_data["n_vblack"],
         "n_vwhite": trial_data["n_vwhite"],
         "auto_on": 1 if block_cfg["AUTOMATION_ON"] else 0,
-        "aid_accuracy_setting": block_cfg["AID_ACCURACY"] if block_cfg["AUTOMATION_ON"] else None,
-        "aid_transparency_level": block_state["aid_transparency"] if block_cfg["AUTOMATION_ON"] else None,
+        "aid_correct_planned": plan_item.get("aid_correct_planned"),
         "stimulus": trial_data["stimulus"],
         "aid_label": trial_data["aid_label"],
         "aid_correct": trial_data["aid_correct"],
@@ -3532,33 +3340,26 @@ def maybe_show_feedback(screen, clock, fonts, response, correct, feedback_on):
 def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, block_state,
                   trials_left, trial_number, timing, responses):
     """Prepare/present one stimulus while the native keyboard queue records."""
-    vblack_prop, delta_realised = pick_trial_vblack_prop(block_state, trial_number - 1)
+    vblack_prop, delta_used = pick_trial_vblack_prop(block_state, trial_number - 1)
     dots, n_vblack, n_vwhite = make_trial_dots(N_DOTS, vblack_prop, center, DISH_RADIUS)
     stimulus = "BLACK" if n_vblack > n_vwhite else "WHITE"
 
     if block_cfg["AUTOMATION_ON"]:
-        aid_label, aid_correct = make_aid_recommendation(
-            stimulus,
-            accuracy=block_cfg["AID_ACCURACY"],
-        )
+        planned = block_state["trial_plan"][trial_number - 1]["aid_correct_planned"]
+        aid_label, aid_correct = make_aid_recommendation(stimulus, planned)
     else:
         aid_label, aid_correct = None, None
-
-    evidence_black_pct = (n_vblack / N_DOTS) * 100.0
-    evidence_white_pct = (n_vwhite / N_DOTS) * 100.0
 
     ui_payload = {
         "fonts": fonts,
         "key_names": {"black": keymap["key_black_name"], "white": keymap["key_white_name"]},
         "trials_left": trials_left,
         "n_trials": block_cfg["N_TRIALS"],
+        "border_colour": block_cfg.get("BORDER_COLOUR") if is_run_block(block_cfg) else None,
     }
     aid_render_payload = {
         "label": aid_label,
         "visible": False,
-        "transparency_level": block_state["aid_transparency"],
-        "evidence_black_pct": evidence_black_pct,
-        "evidence_white_pct": evidence_white_pct,
     }
 
     aid_visible = False
@@ -3636,14 +3437,14 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
         "aid_onset_ms_rel": (None if aid_onset_s is None else
                              (aid_onset_s - responses.onset_s) * 1000.0),
         **responses.result(),
-    }, delta_realised
+    }, delta_used
 
 
 def run_single_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, block_state,
                      trials_left, trial_number, global_trial_index, run_timestamp, timing):
     # Start acquisition before any trial preparation; stop it before feedback.
     with timing.trial(keymap) as responses:
-        trial_data, delta_realised = present_trial(
+        trial_data, delta_used = present_trial(
             screen, clock, dot_layer, center, fonts, keymap, block_cfg, block_state,
             trials_left, trial_number, timing, responses,
         )
@@ -3652,14 +3453,10 @@ def run_single_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg,
     correct = response == trial_data["stimulus"]
     trial_data["correct"] = correct
     feedback_msg = maybe_show_feedback(screen, clock, fonts, response, correct, block_cfg["TRIAL_FEEDBACK_ON"])
-    step_down_now, step_up_now = update_staircase_state(
-        block_state,
-        correct,
-        trial_number,
-        block_cfg["TARGET_ACC"],
-    )
+    # QUEST+ update + next stimulus choice happen here, outside the timing window.
+    update_calibration_state(block_state, trial_number - 1, delta_used, correct)
 
-    row = build_trial_row(
+    return build_trial_row(
         participant_id=block_cfg["participant_id"],
         run_timestamp=run_timestamp,
         keymap=keymap,
@@ -3671,76 +3468,100 @@ def run_single_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg,
         block_state=block_state,
         trial_data=trial_data,
         feedback_msg=feedback_msg,
-        delta_realised=delta_realised,
-        step_down_now=step_down_now,
-        step_up_now=step_up_now,
+        delta_used=delta_used,
     )
 
-    return row
 
-
-def write_delta_summary(output_dir, participant_id, run_timestamp, block_cfg, block_idx, deltas_realised,
-                        delta_mean, delta_step_up):
-    block_name = block_cfg["name"]
-    delta_out_path = os.path.join(
-        output_dir,
-        f"delta_p{participant_id:03d}_{run_timestamp}_b{block_idx:02d}_{block_name}.csv"
-    )
-
-    burn = int(BURNIN_TRIALS) if BURNIN_TRIALS is not None else 0
-    deltas_post_burnin = deltas_realised[burn:] if burn > 0 else deltas_realised[:]
-
-    if CALIB_SUMMARY_LAST_N is None:
-        deltas_summary = deltas_post_burnin
-        summary_last_n_used = None
-    else:
-        n_last = max(1, int(CALIB_SUMMARY_LAST_N))
-        deltas_summary = deltas_post_burnin[-n_last:]
-        summary_last_n_used = n_last
-
-    if deltas_summary:
-        mean_delta = sum(deltas_summary) / len(deltas_summary)
-        if len(deltas_summary) > 1:
-            var = sum((x - mean_delta) ** 2 for x in deltas_summary) / (len(deltas_summary) - 1)
-            sd_delta = math.sqrt(var)
-        else:
-            sd_delta = 0.0
-    else:
-        mean_delta, sd_delta = None, None
-
+def write_calibration_summary(output_dir, participant_id, run_timestamp, block_cfg, block_state):
+    """
+    Fit summary + hard/easy levels from the finished QUEST+ calibration.
+    Writes calibration_pNNN_<timestamp>_PF.csv (reloaded on restart).
+    """
+    qp = block_state["qp"]
+    targets = qp.target_deltas(HARD_TARGET_ACCURACY, EASY_TARGET_ACCURACY)
+    fit_correct = block_state["fit_correct"]
     row = {
         "participant_id": participant_id,
         "run_timestamp": run_timestamp,
-        "block": block_name,
-        "block_idx": block_idx,
-        **output_block_metadata(block_cfg, include_reliability=False),
-        "n_trials_total": len(deltas_realised),
-        "burnin_trials_excluded": burn,
-        "n_trials_post_burnin": len(deltas_post_burnin),
-        "summary_last_n_setting": summary_last_n_used,
-        "n_trials_summarised": len(deltas_summary),
-        "delta_init": DELTA_INIT,
-        "delta_sd_setting": DELTA_SD,
-        "delta_step_down": DELTA_STEP_DOWN,
-        "delta_step_up": delta_step_up,
-        "delta_min": DELTA_MIN,
-        "delta_max": DELTA_MAX,
-        "delta_block_mean": mean_delta,
-        "delta_block_sd": sd_delta,
-        "delta_mean_final": delta_mean,
+        "block": block_cfg["name"],
+        "block_idx": block_cfg.get("block_idx"),
+        **output_block_metadata(block_cfg),
+        "n_warmup_trials": sum(1 for item in block_state["trial_plan"] if item["is_warmup"]),
+        "n_fit_trials": block_state["n_fit_trials"],
+        "fit_accuracy": (sum(fit_correct) / len(fit_correct)) if fit_correct else None,
+        "qp_selection": QP_SELECTION,
+        "qp_n_best": QP_N_BEST,
+        "qp_prior": getattr(qp, "prior_source", None),
+        **qp.param_summary(),
+        **targets,
+        "calibration_degenerate": int(targets["delta_hard"] >= targets["delta_easy"]),
+    }
+    os.makedirs(output_dir, exist_ok=True)
+    path = calibration_summary_path(output_dir, participant_id, run_timestamp)
+    write_csv_rows(path, [row])
+
+    flag = " ** EASY LEVEL CAPPED: 95% looks unreachable for this participant **" if targets["easy_capped"] else ""
+    print(
+        f"[CALIBRATION] Saved {path}: hard delta={targets['delta_hard']:.4f} "
+        f"(pred {targets['predicted_acc_hard']:.3f}), easy delta={targets['delta_easy']:.4f} "
+        f"(pred {targets['predicted_acc_easy']:.3f}){flag}"
+    )
+    if row["calibration_degenerate"]:
+        print("[CALIBRATION WARNING] Hard and easy levels coincide; check this participant.")
+
+    return {
+        "delta_hard": targets["delta_hard"],
+        "delta_easy": targets["delta_easy"],
+        "easy_capped": targets["easy_capped"],
+        "source": "current",
+        "path": path,
     }
 
-    with open(delta_out_path, "w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=row.keys())
-        writer.writeheader()
-        writer.writerow(row)
 
-    print(
-        f"[{block_name}] Staircase delta summary saved to: {delta_out_path} "
-        f"(post-burnin n={len(deltas_post_burnin)}, summarised n={len(deltas_summary)})"
+def summarise_manual_check(block_results):
+    rows = []
+    for difficulty in DIFFICULTY_LEVELS:
+        trials = [r for r in block_results if r["difficulty"] == difficulty]
+        n_correct = sum(1 for r in trials if r["correct"] is True)
+        rows.append({
+            "difficulty": difficulty,
+            "target_accuracy": HARD_TARGET_ACCURACY if difficulty == "hard" else EASY_TARGET_ACCURACY,
+            "delta_used": trials[0]["delta_used"] if trials else None,
+            "n_trials": len(trials),
+            "n_correct": n_correct,
+            "n_timeouts": sum(1 for r in trials if r["response"] == "TIMEOUT"),
+            "accuracy": (n_correct / len(trials)) if trials else None,
+        })
+    return rows
+
+
+def write_manual_check_summary(output_dir, participant_id, run_timestamp, block_cfg, block_results, calibration):
+    """Accuracy by difficulty for a manual check block (_MANUAL_CHECK.csv)."""
+    rows = [
+        {
+            "participant_id": participant_id,
+            "run_timestamp": run_timestamp,
+            "block": block_cfg["name"],
+            "block_idx": block_cfg.get("block_idx"),
+            **output_block_metadata(block_cfg),
+            "easy_capped": (calibration or {}).get("easy_capped"),
+            "calibration_source": (calibration or {}).get("source"),
+            **summary,
+        }
+        for summary in summarise_manual_check(block_results)
+    ]
+    os.makedirs(output_dir, exist_ok=True)
+    path = os.path.join(
+        output_dir,
+        f"results_p{participant_id:03d}_{run_timestamp}_b{block_cfg['block_idx']:02d}_{block_cfg['name']}_MANUAL_CHECK.csv",
     )
-
-    return mean_delta, sd_delta, delta_out_path
+    write_csv_rows(path, rows)
+    text = ", ".join(
+        f"{r['difficulty']} {r['accuracy']:.2f} (target {r['target_accuracy']:.2f})"
+        for r in rows if r["accuracy"] is not None
+    )
+    print(f"[{block_cfg['name']}] Manual check accuracy: {text}; saved to {path}")
+    return rows
 
 
 def show_block_complete_screen(screen, clock, font_body, block_name, block_cfg=None):
@@ -3759,16 +3580,17 @@ def show_block_complete_screen(screen, clock, font_body, block_name, block_cfg=N
         line_spacing=S(14),
         vert_center=True,
     )
-    pygame.display.flip()
+    flip_display()
     wait_for_keypress(clock, min_show_ms=250)
 
 
 def run_post_block_measures(screen, clock, fonts, participant_id, run_timestamp, block_cfg, output_dir,
                             all_postblock_slider_rows, all_questionnaire_rows):
+    """Sliders after every block; the trust questionnaire after every aided run."""
     block_name = block_cfg["name"]
     block_idx = block_cfg["block_idx"]
 
-    if ENABLE_POSTBLOCK_SLIDERS and block_name in ("CALIBRATION", "MANUAL", "AUTOMATION", "AUTOMATION1", "AUTOMATION2"):
+    if ENABLE_POSTBLOCK_SLIDERS and slider_items_for_block(block_name, block_cfg):
         slider_rows = run_postblock_slider_questions(
             screen=screen,
             clock=clock,
@@ -3786,7 +3608,7 @@ def run_post_block_measures(screen, clock, fonts, participant_id, run_timestamp,
         if slider_rows:
             all_postblock_slider_rows.extend(slider_rows)
 
-    if block_name in ("AUTOMATION", "AUTOMATION1", "AUTOMATION2") and ENABLE_POSTBLOCK_QUESTIONS:
+    if is_run_block(block_cfg) and POSTRUN_LIKERT_ON and ENABLE_POSTBLOCK_QUESTIONS:
         run_questionnaire_intro_screen(
             screen=screen,
             clock=clock,
@@ -3840,8 +3662,7 @@ def save_combined_outputs(output_dir, participant_id, run_timestamp, all_results
 
 
 def compute_performance_score(all_results):
-    score_blocks = {"MANUAL", "AUTOMATION", "AUTOMATION1", "AUTOMATION2"}
-    scored_trials = [row for row in all_results if row["block"] in score_blocks]
+    scored_trials = [row for row in all_results if row.get("block_type") in ("MANUAL", "RUN")]
     if not scored_trials:
         return 0.0
 
@@ -3887,36 +3708,11 @@ def run_experiment(args, timing):
         quit_clean()
 
     participant_id = res["participant"]
-    assigned_calibration_pressure = calibration_pressure_for_participant(participant_id)
-    assigned_calibration_deadline_s = TIME_PRESSURE_DEADLINES_MS[assigned_calibration_pressure] / 1000.0
+    pilot = bool(getattr(args, "pilot", False))
+    run_timestamp = run_ts + (PILOT_SUFFIX if pilot else "")
+    output_dir = "output"
 
-    print(
-        f"[CALIBRATION ASSIGNMENT] Participant {participant_id} -> "
-        f"{assigned_calibration_pressure} calibration "
-        f"({format_deadline_s(assigned_calibration_deadline_s)}s deadline)"
-    )
-
-    # Preload the assigned calibration summary so single-block MANUAL/AUTOMATION
-    # runs can inherit the participant's calibration delta from a prior run.
-    previous_calibration = get_latest_calibration_delta_for_participant(
-        participant_id,
-        output_dir="output",
-        time_pressure_condition=assigned_calibration_pressure,
-    )
-    prev_mean, prev_sd, prev_path = previous_calibration
-    if prev_path is not None:
-        print(
-            f"[PREV CALIB {assigned_calibration_pressure}] Loaded participant {participant_id} calibration delta "
-            f"from: {prev_path} "
-            f"(mean={prev_mean}, sd={prev_sd})"
-        )
-    else:
-        print(
-            f"[PREV CALIB {assigned_calibration_pressure}] "
-            f"No prior CALIBRATION delta file found for participant {participant_id}"
-        )
-        
-    # ---- key counterbalancing (within the 96-participant design cycle) ----
+    # ---- key counterbalancing (within the 36-participant design cycle) ----
     km = key_mapping_for_participant(participant_id)
     KEY_BLACK_NAME = km["key_black_name"]
     KEY_WHITE_NAME = km["key_white_name"]
@@ -3925,27 +3721,35 @@ def run_experiment(args, timing):
           f"{KEY_BLACK_NAME}=BLACK, {KEY_WHITE_NAME}=WHITE",
           "(reversed)" if km["flip"] else "(standard)")
 
+    blocks_to_run = choose_blocks_to_run(args, participant_id)
+
+    # Sessions that skip CALIBRATION (restarts, single blocks) reuse the latest saved calibration.
+    calibration = None
+    if not any(block_type(b) == "CALIBRATION" for b in blocks_to_run):
+        calibration = resolve_saved_calibration(participant_id, output_dir=output_dir, pilot=pilot)
+
     center = (WIDTH // 2, HEIGHT // 2 + S(20))
-    current_calibration = (None, None)
     all_results = []
     all_postblock_slider_rows = []
     all_questionnaire_rows = []
     global_trial_index = 0
-    output_dir = "output"
+    first_run_shown = False
 
-    blocks_to_run = choose_blocks_to_run(args, participant_id)
-
-    for b_idx, blk in enumerate(blocks_to_run, start=1):
+    for position, blk in enumerate(blocks_to_run):
         block_cfg = copy_block_config(blk)
-        block_cfg["block_idx"] = b_idx
+        block_cfg["block_idx"] = block_cfg.get("SESSION_IDX") or (position + 1)
         block_cfg["participant_id"] = participant_id
-        show_block_intro(screen, clock, fonts, block_cfg, KEY_BLACK_NAME, KEY_WHITE_NAME)
-        block_state = prepare_block_state(
-            block_cfg,
-            participant_id,
-            current_calibration=current_calibration,
-            previous_calibration=previous_calibration,
+        btype = block_type(block_cfg)
+        block_cfg["SHOW_FULL_INTRO"] = (
+            position == 0 or btype == "CALIBRATION" or (btype == "RUN" and not first_run_shown)
         )
+        if btype == "RUN":
+            first_run_shown = True
+
+        # Build the trial plan (and QUEST+ grid) before the intro, so no set-up
+        # work falls between the fixation cross and the first stimulus.
+        block_state = prepare_block_state(block_cfg, calibration=calibration)
+        show_block_intro(screen, clock, fonts, block_cfg, KEY_BLACK_NAME, KEY_WHITE_NAME)
         block_results = []
         for t in range(block_cfg["N_TRIALS"]):
             trial_number = t + 1
@@ -3963,7 +3767,7 @@ def run_experiment(args, timing):
                 trials_left,
                 trial_number,
                 global_trial_index,
-                run_ts,
+                run_timestamp,
                 timing,
             )
             block_results.append(row)
@@ -3984,24 +3788,15 @@ def run_experiment(args, timing):
         os.makedirs(output_dir, exist_ok=True)
         block_csv_path = os.path.join(
             output_dir,
-            f"results_p{participant_id:03d}_{run_ts}_b{b_idx:02d}_{block_cfg['name']}.csv"
+            f"results_p{participant_id:03d}_{run_timestamp}_b{block_cfg['block_idx']:02d}_{block_cfg['name']}.csv"
         )
         write_csv_rows(block_csv_path, block_results)
         print(f"[{block_cfg['name']}] Results saved to: {block_csv_path}")
 
-        if block_state["difficulty_mode"] == "staircase":
-            mean_delta, sd_delta, _ = write_delta_summary(
-                output_dir=output_dir,
-                participant_id=participant_id,
-                run_timestamp=run_ts,
-                block_cfg=block_cfg,
-                block_idx=b_idx,
-                deltas_realised=block_state["deltas_realised"],
-                delta_mean=block_state["delta_mean"],
-                delta_step_up=block_state["delta_step_up_setting"],
-            )
-            if block_cfg["name"] == "CALIBRATION":
-                current_calibration = (mean_delta, sd_delta)
+        if btype == "CALIBRATION":
+            calibration = write_calibration_summary(output_dir, participant_id, run_timestamp, block_cfg, block_state)
+        elif btype == "MANUAL":
+            write_manual_check_summary(output_dir, participant_id, run_timestamp, block_cfg, block_results, calibration)
 
         show_block_complete_screen(screen, clock, fonts["body"], block_cfg["name"], block_cfg=block_cfg)
         run_post_block_measures(
@@ -4009,21 +3804,23 @@ def run_experiment(args, timing):
             clock,
             fonts,
             participant_id,
-            run_ts,
+            run_timestamp,
             block_cfg,
             output_dir,
             all_postblock_slider_rows,
             all_questionnaire_rows,
         )
-
-    save_combined_outputs(
-        output_dir,
-        participant_id,
-        run_ts,
-        all_results,
-        all_postblock_slider_rows,
-        all_questionnaire_rows,
-    )
+        set_active_border(None)
+        # Refresh the launch-level exports after every block so a crash keeps
+        # complete files for all finished blocks (collate_data.R reads these).
+        save_combined_outputs(
+            output_dir,
+            participant_id,
+            run_timestamp,
+            all_results,
+            all_postblock_slider_rows,
+            all_questionnaire_rows,
+        )
 
     perf_score = compute_performance_score(all_results)
     
@@ -4042,7 +3839,7 @@ def run_experiment(args, timing):
         line_spacing=S(14),
         vert_center=True,
     )
-    pygame.display.flip()
+    flip_display()
 
     # gate ESC only (hard quit still works inside wait_for_keypress)
     wait_for_keypress(clock, min_show_ms=250, require_key=pygame.K_ESCAPE)

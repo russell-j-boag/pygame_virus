@@ -38,6 +38,7 @@ conda_install(
 )
 
 ## 4) Install the pinned native keyboard queue used for response timestamps.
+##    (numpy, needed by the QUEST+ calibration, is installed as a dependency.)
 conda_install(
   envname = env_name,
   packages = "psychtoolbox==3.0.22.2",

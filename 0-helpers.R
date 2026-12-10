@@ -33,85 +33,60 @@ run_instructions <- function(
 }
 
 
-# Helper function to run virus task
+# Helper function to run the virus task session
+#
+#   run_task()                              full session (CALIBRATION -> MANUAL_PRE -> RUN01-RUN12 -> MANUAL_POST)
+#   run_task(start_block = "RUN05")         resume after a crash (reloads the saved calibration)
+#   run_task(block = "MANUAL_POST")         one block only
+#   run_task(pilot = TRUE)                  short end-to-end pilot; files suffixed _PILOT
 run_task <- function(
-    block      = NULL,
-    deadline_s = NULL,
-    reliability_group = NULL,
-    conda_env  = "r-pygame",
-    script     = "python/virus_task.py",
-    extra_args = NULL
+    block       = NULL,
+    start_block = NULL,
+    pilot       = FALSE,
+    conda_env   = "r-pygame",
+    script      = "python/virus_task.py",
+    extra_args  = NULL
 ) {
-  
-  valid_blocks <- c(
-    "CALIBRATION",
-    "MANUAL",
-    "AUTOMATION"
-  )
-  valid_reliability_groups <- c("high", "low")
-  if (!is.null(reliability_group)) {
-    reliability_group <- tolower(reliability_group)
+
+  session_blocks <- c("CALIBRATION", "MANUAL_PRE", sprintf("RUN%02d", 1:12), "MANUAL_POST")
+  if (!is.null(block)) block <- toupper(block)
+  if (!is.null(start_block)) start_block <- toupper(start_block)
+
+  if (!is.null(block) && !is.null(start_block)) {
+    stop("Use either 'block' or 'start_block', not both.")
   }
-  
-  # Validate block if provided
-  if (!is.null(block) && !block %in% valid_blocks) {
-    stop(
-      "Invalid block. Must be one of: ",
-      paste(valid_blocks, collapse = ", ")
-    )
+  for (value in c(block, start_block)) {
+    if (!value %in% session_blocks) {
+      stop("Invalid block '", value, "'. Must be one of: ", paste(session_blocks, collapse = ", "))
+    }
   }
-  if (!is.null(deadline_s) && is.null(block)) {
-    stop("'deadline_s' can only be used when 'block' is specified.")
-  }
-  if (!is.null(reliability_group) && is.null(block)) {
-    stop("'reliability_group' can only be used when 'block' is specified.")
-  }
-  if (!is.null(reliability_group) && !reliability_group %in% valid_reliability_groups) {
-    stop(
-      "Invalid reliability_group. Must be one of: ",
-      paste(valid_reliability_groups, collapse = ", ")
-    )
-  }
-  if (!is.null(reliability_group) && block != "AUTOMATION") {
-    stop("'reliability_group' can only be used with block = 'AUTOMATION'.")
-  }
-  
+  stopifnot(is.logical(pilot), length(pilot) == 1)
+
   # Pygame script must exist
   stopifnot(file.exists(script))
-  
+
   # Load reticulate + activate env
   if (!requireNamespace("reticulate", quietly = TRUE)) {
     stop("Package 'reticulate' is required but not installed.")
   }
   reticulate::use_condaenv(conda_env, required = TRUE)
-  
+
   # Python binary
   py_bin <- reticulate::py_config()$python
   message("Using Python: ", py_bin)
-  
+
   # Base args
   args <- c(script)
-  
-  # Add block argument
-  if (!is.null(block)) {
-    args <- c(args, "--block", block)
-  }
-  
-  # Add deadline argument for blocks with HP/LP pressure variants.
-  # Single-block CALIBRATION runs use the 3 s LP calibration deadline.
-  if (!is.null(deadline_s)) {
-    args <- c(args, "--deadline-s", as.character(deadline_s))
-  }
-  if (!is.null(reliability_group)) {
-    args <- c(args, "--reliability-group", reliability_group)
-  }
+  if (!is.null(block)) args <- c(args, "--block", block)
+  if (!is.null(start_block)) args <- c(args, "--start-block", start_block)
+  if (isTRUE(pilot)) args <- c(args, "--pilot")
 
   # Optional passthrough arguments
   if (!is.null(extra_args)) {
     stopifnot(is.character(extra_args))
     args <- c(args, extra_args)
   }
-  
+
   # Run task
   status <- system2(py_bin, args)
   invisible(status)

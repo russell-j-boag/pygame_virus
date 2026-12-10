@@ -7,13 +7,20 @@ source("0-helpers.R")
 # Run pre-task instructions
 run_instructions()
 
-# Run task
+# Run the full session:
+#   CALIBRATION (QUEST+, ~420 trials) -> MANUAL_PRE (100) -> RUN01-RUN12 (100 each) -> MANUAL_POST (100)
 run_task()
 
-# You can also run one block at a time by selecting a specific block:
-# Calibration always uses the 3 s LP deadline.
-# run_task(block = "CALIBRATION", deadline_s = 3)
-# run_task(block = "MANUAL", deadline_s = 1)
-# run_task(block = "MANUAL", deadline_s = 3)
-# run_task(block = "AUTOMATION", deadline_s = 1, reliability_group = "high")
-# run_task(block = "AUTOMATION", deadline_s = 3, reliability_group = "low")
+# Resume after a crash or early exit from a given block. The participant's
+# latest saved calibration (output/calibration_pNNN_*_PF.csv) is reloaded:
+# run_task(start_block = "RUN05")
+
+# Run a single block of the participant's session:
+# run_task(block = "MANUAL_POST")
+
+# Short end-to-end pilot (60 calibration trials, 20-trial manual blocks,
+# 10-trial runs); output files are suffixed _PILOT and skipped by collate_data.R:
+# run_task(pilot = TRUE)
+
+# Collate exports into data/ (from a terminal):
+#   Rscript collate_data.R output data
