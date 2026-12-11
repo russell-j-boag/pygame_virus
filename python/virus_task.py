@@ -358,13 +358,27 @@ FONT_AID_LABEL_BASE = 20
 FONT_AID_BASE       = 32
 
 # Backgrounds and common colours
+# Pupil-ready display: greyscale only (every pixel R == G == B), and every frame
+# shown during a block within +/-2% of the mean luminance of a 50/50 trial frame
+# (tests/test_eye_tracking_display.py). Text and markers share one dark grey;
+# instruction, question and feedback screens use the task background grey.
 BG = (128, 128, 128)              # main task background
-BG_INSTRUCTIONS = (40, 40, 40)    # darker instruction screen
 BLACK = (0, 0, 0)
 WHITE = (255, 255, 255)
 LIGHT_GREY = (170, 170, 170)
 DARK_GREY = (60, 60, 60)
-FIX_COLOR = BLACK           # fixation cross colour (about 5:1 on the grey background)
+ELEMENT_COLOR = (20, 20, 20)      # dark grey: about 4.7:1 on BG, 6:1 on the brightness disc
+TEXT_COLOR = ELEMENT_COLOR
+BG_INSTRUCTIONS = BG              # instruction / question screens share the task grey
+AID_TEXT_COLOR = ELEMENT_COLOR    # aid banner: one grey for BLACK, WHITE and #####
+FIX_COLOR = ELEMENT_COLOR         # fixation cross (on the brightness disc)
+BUTTON_FILL = ELEMENT_COLOR       # enabled: dark button, light label
+BUTTON_LABEL = (235, 235, 235)
+BUTTON_DISABLED_FILL = (160, 160, 160)
+BUTTON_DISABLED_EDGE = (130, 130, 130)
+BUTTON_DISABLED_LABEL = (115, 115, 115)
+SLIDER_TRACK_COLOR = (176, 176, 176)
+INPUT_BORDER_INACTIVE = (90, 90, 90)
 
 # V-BLACK cell colour
 VBLACK = BLACK         # black
@@ -413,9 +427,10 @@ CALIB_SUMMARY_LAST_N = 150
 # Feedback screen (post-trial)
 # -----------------------------
 FEEDBACK_MS = 1000   # duration of feedback screen in ms
-FEEDBACK_CORRECT_COLOR = (0, 200, 0)
-FEEDBACK_ERROR_COLOR   = (220, 50, 50)
-FEEDBACK_SLOW_COLOR    = (200, 200, 0)
+# Feedback words are bold dark grey on the task grey (no coloured text, no panel).
+FEEDBACK_CORRECT_COLOR = ELEMENT_COLOR
+FEEDBACK_ERROR_COLOR   = ELEMENT_COLOR
+FEEDBACK_SLOW_COLOR    = ELEMENT_COLOR
 
 # Trial timing
 FIXATION_DURATION_MS = 750
@@ -436,6 +451,7 @@ COLLISION_DAMPING   = 0.9     # unitless (do NOT scale)
 FONT_LIGHT = "Roboto-Light.ttf"
 FONT_BOLD = "Roboto-Bold.ttf"
 FONT_DIR_CANDIDATES = [
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts"),  # next to this script
     os.path.join(os.sep, "python", "fonts"),  # /python/fonts
     os.path.join("python", "fonts"),          # python/fonts
     os.path.join(".", "python", "fonts"),     # ./python/fonts
@@ -446,7 +462,7 @@ FONT_DIR_CANDIDATES = [
 # Text coloring toggles
 # -----------------------------
 TEXT_COLORING_UI_ON = False      # instructions + bottom prompt ("D = BLACK", "J = WHITE")
-TEXT_COLORING_AID_ON = True      # automated recommendation stays coloured
+TEXT_COLORING_AID_ON = False     # pupil-ready: the aid label is one grey, so it must be read (fixated)
 
 RAW_COLOR_TOKENS = {"BLACK": VBLACK, "WHITE": VWHITE}
 
@@ -645,7 +661,7 @@ def run_likert_question(
             surface=screen,
             text=question,
             font=font,
-            base_color=WHITE,
+            base_color=TEXT_COLOR,
             rect=q_rect,
             line_spacing=S(10),
             blank_spacing=S(18),
@@ -659,7 +675,7 @@ def run_likert_question(
             surface=screen,
             text=current_label,
             font=label_font,
-            base_color=WHITE,
+            base_color=TEXT_COLOR,
             rect=(content_x, track_y - S(85), content_w, S(40)),
             line_spacing=S(4),
             blank_spacing=S(8),
@@ -668,20 +684,20 @@ def run_likert_question(
 
         # Track
         track_rect = pygame.Rect(track_x, track_y, track_w, track_h)
-        pygame.draw.rect(screen, LIGHT_GREY, track_rect, border_radius=max(1, S(6)))
+        pygame.draw.rect(screen, SLIDER_TRACK_COLOR, track_rect, border_radius=max(1, S(6)))
 
         # Fill to current point
         knob_x = idx_to_x(current_idx)
         fill_w = knob_x - track_x
         if fill_w > 0:
             fill_rect = pygame.Rect(track_x, track_y, fill_w, track_h)
-            pygame.draw.rect(screen, WHITE, fill_rect, border_radius=max(1, S(6)))
+            pygame.draw.rect(screen, TEXT_COLOR, fill_rect, border_radius=max(1, S(6)))
 
         # Tick marks
         for tx in tick_xs:
             pygame.draw.line(
                 screen,
-                WHITE,
+                TEXT_COLOR,
                 (tx, track_y - S(10)),
                 (tx, track_y + track_h + S(10)),
                 max(1, S(2))
@@ -689,15 +705,15 @@ def run_likert_question(
 
         # Knob
         knob_y = track_y + track_h // 2
-        pygame.draw.circle(screen, WHITE, (knob_x, knob_y), knob_r)
+        pygame.draw.circle(screen, TEXT_COLOR, (knob_x, knob_y), knob_r)
 
         # Endpoint labels under the slider
         end_label_font = load_font(FONT_LIGHT, max(9, S(FONT_SMALL_BASE)))
         left_lab = anchor_labels[0]
         right_lab = anchor_labels[-1]
 
-        left_img = end_label_font.render(left_lab, True, WHITE)
-        right_img = end_label_font.render(right_lab, True, WHITE)
+        left_img = end_label_font.render(left_lab, True, TEXT_COLOR)
+        right_img = end_label_font.render(right_lab, True, TEXT_COLOR)
 
         labels_y = track_y + S(26)
         screen.blit(left_img, (track_x, labels_y))
@@ -712,7 +728,7 @@ def run_likert_question(
         #         surface=screen,
         #         text=lab,
         #         font=label_font,
-        #         base_color=WHITE,
+        #         base_color=TEXT_COLOR,
         #         rect=(tx - S(90), labels_y, S(180), S(80)),
         #         line_spacing=S(4),
         #         blank_spacing=S(6),
@@ -722,7 +738,7 @@ def run_likert_question(
         # Hint between slider and button
         hint = "Drag the slider to respond"
         hint_y = track_y + S(120)
-        draw_text(screen, font, hint, WHITE, (cx, hint_y))
+        draw_text(screen, font, hint, TEXT_COLOR, (cx, hint_y))
 
         # Continue button
         elapsed = pygame.time.get_ticks() - t0
@@ -778,7 +794,7 @@ def run_questionnaire_intro_screen(screen, clock, font_title, font_body, min_sho
     start_y = HEIGHT // 2 - total_height // 2
 
     # --- Draw Title ---
-    title_img = font_title.render(title, True, WHITE)
+    title_img = font_title.render(title, True, TEXT_COLOR)
     screen.blit(title_img, (WIDTH // 2 - title_img.get_width() // 2, start_y))
 
     # --- Draw Body ---
@@ -788,7 +804,7 @@ def run_questionnaire_intro_screen(screen, clock, font_title, font_body, min_sho
         surface=screen,
         text=body,
         font=font_body,
-        base_color=WHITE,
+        base_color=TEXT_COLOR,
         rect=(content_x, body_y, content_width, body_height),
         line_spacing=line_spacing,
         blank_spacing=blank_spacing,
@@ -802,7 +818,7 @@ def run_questionnaire_intro_screen(screen, clock, font_title, font_body, min_sho
         screen,
         font_body,
         prompt,
-        WHITE,
+        TEXT_COLOR,
         (WIDTH // 2, prompt_y + prompt_height // 2)
     )
 
@@ -1218,9 +1234,9 @@ def _clamp_int(x, lo, hi):
     return lo if x < lo else hi if x > hi else x
 
 def draw_button(surface, rect, label, font, enabled=True,
-                fill_enabled=(50, 50, 50), fill_disabled=(35, 35, 35),
-                border_enabled=WHITE, border_disabled=(110, 110, 110),
-                text_enabled=WHITE, text_disabled=(140, 140, 140)):
+                fill_enabled=BUTTON_FILL, fill_disabled=BUTTON_DISABLED_FILL,
+                border_enabled=BUTTON_FILL, border_disabled=BUTTON_DISABLED_EDGE,
+                text_enabled=BUTTON_LABEL, text_disabled=BUTTON_DISABLED_LABEL):
     """
     Simple centered label button. Returns nothing (draw-only).
     """
@@ -1358,7 +1374,7 @@ def run_slider_question_screen(
             surface=screen,
             text=question,
             font=font_body,
-            base_color=WHITE,
+            base_color=TEXT_COLOR,
             rect=q_rect,
             line_spacing=S(10),
             blank_spacing=S(18),
@@ -1367,23 +1383,23 @@ def run_slider_question_screen(
 
         # Current value label
         val_txt = f"{value}%"
-        val_img = font_title.render(val_txt, True, WHITE)
+        val_img = font_title.render(val_txt, True, TEXT_COLOR)
         screen.blit(val_img, (cx - val_img.get_width() // 2, track_y - S(80)))
 
         # Track
-        pygame.draw.rect(screen, LIGHT_GREY, track_rect, border_radius=max(1, S(6)))
+        pygame.draw.rect(screen, SLIDER_TRACK_COLOR, track_rect, border_radius=max(1, S(6)))
 
         # Fill up to knob
         fill_w = value_to_x(value) - track_x
         if fill_w > 0:
             fill_rect = pygame.Rect(track_x, track_y, fill_w, track_h)
-            pygame.draw.rect(screen, WHITE, fill_rect, border_radius=max(1, S(6)))
+            pygame.draw.rect(screen, TEXT_COLOR, fill_rect, border_radius=max(1, S(6)))
 
         # Tick marks
         for tx in tick_positions:
             pygame.draw.line(
                 screen,
-                WHITE,
+                TEXT_COLOR,
                 (tx, track_y - S(10)),
                 (tx, track_y + track_h + S(10)),
                 max(1, S(2))
@@ -1392,7 +1408,7 @@ def run_slider_question_screen(
         # Knob
         knob_x = value_to_x(value)
         knob_y = track_y + track_h // 2
-        pygame.draw.circle(screen, WHITE, (knob_x, knob_y), knob_r)
+        pygame.draw.circle(screen, TEXT_COLOR, (knob_x, knob_y), knob_r)
 
         # Anchor labels under slider
         label_font = load_font(FONT_LIGHT, max(8, S(FONT_SMALL_BASE)))
@@ -1403,7 +1419,7 @@ def run_slider_question_screen(
                 surface=screen,
                 text=text,
                 font=label_font,
-                base_color=WHITE,
+                base_color=TEXT_COLOR,
                 rect=(tx - S(140), label_y, S(280), S(110)),
                 line_spacing=S(4),
                 blank_spacing=S(8),
@@ -1413,7 +1429,7 @@ def run_slider_question_screen(
         # Instruction line between labels and button
         hint = "Drag the slider to respond"
         hint_y = track_y + S(170)
-        draw_text(screen, font_body, hint, WHITE, (cx, hint_y))
+        draw_text(screen, font_body, hint, TEXT_COLOR, (cx, hint_y))
 
         # Continue button
         elapsed = pygame.time.get_ticks() - t0
@@ -1696,9 +1712,136 @@ def dish_center():
     return (WIDTH // 2, HEIGHT // 2 + S(DISH_CENTER_DY_BASE))
 
 
-def draw_petri_dish(surface, center, radius):
-    # Fill: neutral mid-grey
-    pygame.draw.circle(surface, DISH_FILL, center, radius, width=0)
+# -----------------------------
+# Brightness disc and stimulus luminance (pupil-ready display)
+# -----------------------------
+#
+# A trial frame's dish (3600 black and white dots over the mid-grey fill) is
+# brighter than the plain grey fill: at 50/50 the dish mean is about
+# 0.30 linear luminance vs 0.22 for grey 128. Between samples (fixation,
+# feedback, the drift check) the dish area is therefore drawn as a uniform
+# "brightness disc" whose grey matches the mean linear luminance of 50/50 dish
+# renders at the launch's actual geometry (dot size rounding makes the match
+# resolution dependent: grey ~148-156). The measurement uses the real dot
+# drawing, so dot overlap is included.
+#
+# Each trial also logs the luminance of its own sample at onset: V-BLACK
+# samples are darker than V-WHITE ones (about +/-24% of the dish, +/-7% of the
+# whole screen, at the largest delta 0.25; about +/-1% of the screen at a
+# typical calibrated delta of 0.03). Analyses of pupil size should control for
+# stim_mean_lum / screen_lum_diff_pct.
+
+LUM_REFERENCE_N_FIELDS = 6         # 50/50 dot fields averaged for the disc grey
+LUM_REFERENCE_SEED = 20270301      # fixed: the global random stream is not touched
+BRIGHTNESS_DISC_COLOR = DISH_FILL  # set by calibrate_brightness_disc() for the launch geometry
+LUM_REF_DISH = None                # mean linear luminance of a 50/50 dish (reference)
+LUM_REF_SCREEN = None              # whole-screen reference (dish at LUM_REF_DISH, rest BG)
+_DISH_MASK_CACHE = {}
+
+
+def srgb_to_linear(v):
+    """sRGB channel value (0-255) -> linear-light value (0-1)."""
+    c = float(v) / 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def grey_luminance(level):
+    """Relative luminance (Rec.709, linear) of the grey (level, level, level)."""
+    return srgb_to_linear(level)
+
+
+def nearest_grey_for_luminance(lum):
+    return min(range(256), key=lambda g: abs(grey_luminance(g) - lum))
+
+
+def _dish_measure_surfaces(radius):
+    """(dot layer, dish mask, dish pixel count) for a dish-sized local surface (cached per radius)."""
+    if radius not in _DISH_MASK_CACHE:
+        size = 2 * radius + 2
+        disc = pygame.Surface((size, size), pygame.SRCALPHA)
+        disc.fill((0, 0, 0, 0))
+        pygame.draw.circle(disc, (255, 255, 255, 255), (radius + 1, radius + 1), radius, width=0)
+        dish_mask = pygame.mask.from_surface(disc, 127)
+        _DISH_MASK_CACHE[radius] = (pygame.Surface((size, size), pygame.SRCALPHA), dish_mask, dish_mask.count())
+    return _DISH_MASK_CACHE[radius]
+
+
+def measure_dish_luminance(dots, center, radius=None):
+    """
+    Mean linear luminance of the dish fill area as drawn at onset: the dots
+    (opaque, later dots covering earlier ones, as in draw_trial_frame) over
+    DISH_FILL. Exact for DOT_ALPHA = 255 (circles are not antialiased, so every
+    pixel is black, white or fill): pixel counts come from C masks restricted
+    to the dish disc (about 10 ms at 1920x1080, during trial preparation).
+    """
+    radius = DISH_RADIUS if radius is None else radius
+    layer, dish_mask, n_dish = _dish_measure_surfaces(radius)
+    layer.fill((0, 0, 0, 0))
+    ox, oy = center[0] - radius - 1, center[1] - radius - 1
+    for dot in dots:
+        r, g, b = dot["col"]
+        pygame.draw.circle(layer, (r, g, b, 255), (int(dot["x"]) - ox, int(dot["y"]) - oy), DOT_RADIUS)
+    n_covered = pygame.mask.from_surface(layer, 127).overlap_area(dish_mask, (0, 0))
+    n_white = pygame.mask.from_threshold(layer, (255, 255, 255, 255), (1, 1, 1, 255)).overlap_area(dish_mask, (0, 0))
+    n_black = n_covered - n_white
+    n_fill = n_dish - n_covered
+    return (n_white * grey_luminance(VWHITE[0]) + n_black * grey_luminance(VBLACK[0])
+            + n_fill * grey_luminance(DISH_FILL[0])) / n_dish
+
+
+def calibrate_brightness_disc():
+    """Set BRIGHTNESS_DISC_COLOR / LUM_REF_* from 50/50 dot fields at the current geometry."""
+    global BRIGHTNESS_DISC_COLOR, LUM_REF_DISH, LUM_REF_SCREEN
+    state = random.getstate()
+    try:
+        random.seed(LUM_REFERENCE_SEED)
+        center = dish_center()
+        lums = []
+        for _ in range(LUM_REFERENCE_N_FIELDS):
+            dots, _, _ = make_trial_dots(N_DOTS, 0.5, center, DISH_RADIUS)
+            lums.append(measure_dish_luminance(dots, center))
+    finally:
+        random.setstate(state)
+    LUM_REF_DISH = sum(lums) / len(lums)
+    grey = nearest_grey_for_luminance(LUM_REF_DISH)
+    BRIGHTNESS_DISC_COLOR = (grey, grey, grey)
+    _, _, n_dish = _dish_measure_surfaces(DISH_RADIUS)
+    frac = n_dish / float(WIDTH * HEIGHT)
+    LUM_REF_SCREEN = LUM_REF_DISH * frac + grey_luminance(BG[0]) * (1.0 - frac)
+    print(f"[DISPLAY] brightness disc grey {grey} (50/50 dish luminance {LUM_REF_DISH:.5f}, "
+          f"disc {grey_luminance(grey):.5f})")
+    return BRIGHTNESS_DISC_COLOR
+
+
+def stimulus_luminance_fields(dots, center):
+    """
+    Per-trial luminance columns for the sample shown at onset (see README,
+    Display). Empty until calibrate_brightness_disc() has run for the launch
+    geometry (run_experiment does this; bare trial-loop tests do not).
+    """
+    if LUM_REF_DISH is None:
+        return dict.fromkeys(LUMINANCE_FIELDS)
+    lum = measure_dish_luminance(dots, center)
+    _, _, n_dish = _dish_measure_surfaces(DISH_RADIUS)
+    frac = n_dish / float(WIDTH * HEIGHT)
+    return {
+        "stim_mean_lum": round(lum, 6),
+        "stim_lum_diff_pct": round(100.0 * (lum / LUM_REF_DISH - 1.0), 4),
+        "screen_lum_diff_pct": round(100.0 * (lum - LUM_REF_DISH) * frac / LUM_REF_SCREEN, 4),
+        "lum_ref_5050": round(LUM_REF_DISH, 6),
+        "brightness_disc_grey": BRIGHTNESS_DISC_COLOR[0],
+    }
+
+
+def draw_brightness_disc(surface, center=None):
+    """The dish drawn empty, filled with the brightness-disc grey (between samples)."""
+    draw_petri_dish(surface, dish_center() if center is None else center, DISH_RADIUS,
+                    fill=BRIGHTNESS_DISC_COLOR)
+
+
+def draw_petri_dish(surface, center, radius, fill=DISH_FILL):
+    # Fill: neutral mid-grey (the brightness-disc grey between samples)
+    pygame.draw.circle(surface, fill, center, radius, width=0)
 
     # Rings/edges: 
     pygame.draw.circle(surface, DISH_RING, center, radius + 3, width=3)
@@ -1803,10 +1946,10 @@ def run_participant_number_screen(screen, clock, font) -> Dict[str, Any]:
         screen.fill(BG_INSTRUCTIONS)
 
         # Prompt
-        draw_text(screen, font, prompt, WHITE, (cx, prompt_y))
+        draw_text(screen, font, prompt, TEXT_COLOR, (cx, prompt_y))
 
         # Input box
-        border_col = WHITE if active else (140, 140, 140)
+        border_col = TEXT_COLOR if active else INPUT_BORDER_INACTIVE
         pygame.draw.rect(screen, border_col, input_rect, max(1, S(2)))
 
         # Render entry + cursor
@@ -1816,7 +1959,7 @@ def run_participant_number_screen(screen, clock, font) -> Dict[str, Any]:
 
         # keep text inside the box (simple left padding)
         pad_x   = S(10)
-        text_surf = font.render(show, True, WHITE)
+        text_surf = font.render(show, True, TEXT_COLOR)
         text_pos = (input_rect.left + pad_x, input_rect.centery - text_surf.get_height() // 2)
         screen.blit(text_surf, text_pos)
 
@@ -1824,13 +1967,13 @@ def run_participant_number_screen(screen, clock, font) -> Dict[str, Any]:
         enabled = entry.isdigit() and len(entry) > 0
 
         if enabled:
-            pygame.draw.rect(screen, (50, 50, 50), btn_rect, 0)
-            pygame.draw.rect(screen, WHITE, btn_rect, max(1, S(3)))
-            label_col = WHITE
+            pygame.draw.rect(screen, BUTTON_FILL, btn_rect, 0)
+            pygame.draw.rect(screen, BUTTON_FILL, btn_rect, max(1, S(3)))
+            label_col = BUTTON_LABEL
         else:
-            pygame.draw.rect(screen, (35, 35, 35), btn_rect, 0)
-            pygame.draw.rect(screen, (110, 110, 110), btn_rect, max(1, S(2)))
-            label_col = (140, 140, 140)
+            pygame.draw.rect(screen, BUTTON_DISABLED_FILL, btn_rect, 0)
+            pygame.draw.rect(screen, BUTTON_DISABLED_EDGE, btn_rect, max(1, S(2)))
+            label_col = BUTTON_DISABLED_LABEL
 
         draw_text(screen, font, "Continue", label_col, btn_rect.center)
 
@@ -1920,19 +2063,19 @@ def run_instructions(screen, font_title, font_body, font_body_bold, clock,
 
         # ---- Draw title ----
         y = start_y
-        title_img = font_title.render(title, True, WHITE)
+        title_img = font_title.render(title, True, TEXT_COLOR)
         screen.blit(title_img, (WIDTH // 2 - title_img.get_width() // 2, y))
 
         body_rect = (content_x, 0, content_w, HEIGHT)
 
         y += title_h + gap_title_to_body
-        y = _draw_wrapped_at(screen, intro,  font_body,      WHITE, body_rect, y, line_spacing, blank_spacing)
+        y = _draw_wrapped_at(screen, intro,  font_body,      TEXT_COLOR, body_rect, y, line_spacing, blank_spacing)
         y += gap_between_blocks
-        y = _draw_wrapped_at(screen, press1, font_body_bold, WHITE, body_rect, y, line_spacing, blank_spacing)
+        y = _draw_wrapped_at(screen, press1, font_body_bold, TEXT_COLOR, body_rect, y, line_spacing, blank_spacing)
         y += gap_between_blocks
-        y = _draw_wrapped_at(screen, press2, font_body_bold, WHITE, body_rect, y, line_spacing, blank_spacing)
+        y = _draw_wrapped_at(screen, press2, font_body_bold, TEXT_COLOR, body_rect, y, line_spacing, blank_spacing)
         y += gap_before_speed
-        _draw_wrapped_at(screen, speed, font_body, WHITE, body_rect, y, line_spacing, blank_spacing)
+        _draw_wrapped_at(screen, speed, font_body, TEXT_COLOR, body_rect, y, line_spacing, blank_spacing)
 
         draw_button(screen, btn_rect, "Continue", font_body, enabled=enabled)
 
@@ -2035,7 +2178,7 @@ def run_block_instructions(
 
                 # Draw title only on first slide
                 if slide_idx == 0:
-                    title_img = font_title.render(title, True, WHITE)
+                    title_img = font_title.render(title, True, TEXT_COLOR)
                     screen.blit(title_img, (WIDTH // 2 - title_img.get_width() // 2, y_draw))
                     y_draw += title_h + gap_title_to_body
 
@@ -2045,7 +2188,7 @@ def run_block_instructions(
                     screen,
                     body,
                     font_body,
-                    WHITE,
+                    TEXT_COLOR,
                     body_rect,
                     y_draw,
                     line_spacing=line_spacing,
@@ -2065,16 +2208,17 @@ def draw_feedback_screen_state(
     font,
     msg,
     bg_color=BG,
-    text_color=WHITE,
+    text_color=TEXT_COLOR,
     prompt_text="Press any key to continue",
     prompt_font=None,
-    prompt_color=WHITE,
+    prompt_color=TEXT_COLOR,
 ):
-    """Feedback word, with the prompt below it, centred on the screen."""
+    """Feedback word, with the prompt below it, centred on the screen over the brightness disc."""
     if prompt_font is None:
         prompt_font = font
 
     screen.fill(bg_color)
+    draw_brightness_disc(screen)
 
     img = font.render(msg, True, text_color)
     screen.blit(img, (WIDTH // 2 - img.get_width() // 2, HEIGHT // 2 - img.get_height() // 2))
@@ -2089,11 +2233,12 @@ def show_feedback_screen(
     font,
     msg,
     bg_color=BG,
-    text_color=(255, 255, 255),
+    text_color=TEXT_COLOR,
     prompt_text="Press any key to continue",
     prompt_font=None,
-    prompt_color=WHITE,
+    prompt_color=TEXT_COLOR,
     min_show_ms=250,   # prevents accidental carry-through from the response key
+    on_first_flip=None,
 ):
     """
     Shows feedback text + prompt, and waits until ANY keypress.
@@ -2123,6 +2268,16 @@ def show_feedback_screen(
         )
 
         pygame.display.flip()
+        if on_first_flip is not None:
+            on_first_flip()
+            on_first_flip = None
+
+
+def draw_press_any_key_state(screen, font, msg="Press any key to continue", bg_color=BG, text_color=TEXT_COLOR):
+    """In-block prompt: task grey, brightness disc, centred text."""
+    screen.fill(bg_color)
+    draw_brightness_disc(screen)
+    draw_text(screen, font, msg, text_color, (WIDTH // 2, HEIGHT // 2))
 
 
 def press_any_key_screen(
@@ -2130,24 +2285,30 @@ def press_any_key_screen(
     clock,
     font,
     msg="Press any key to continue",
-    bg_color=BG_INSTRUCTIONS,
-    text_color=WHITE,
+    bg_color=BG,
+    text_color=TEXT_COLOR,
     min_show_ms=250,
 ):
     """
     Blocking inter-trial screen: shows centered text and waits for any keypress.
     Window close button ignored; hard-quit (Option/Alt+Q) still works.
     """
-    screen.fill(bg_color)
-    draw_text(screen, font, msg, text_color, (WIDTH // 2, HEIGHT // 2))
+    draw_press_any_key_state(screen, font, msg, bg_color=bg_color, text_color=text_color)
     pygame.display.flip()
 
     wait_for_keypress(clock, min_show_ms=min_show_ms)
 
 
+def draw_fixation_frame(screen):
+    """Fixation: task grey, brightness disc, dark-grey cross at the dish centre."""
+    center = dish_center()
+    screen.fill(BG)
+    draw_brightness_disc(screen, center)
+    draw_fixation_cross(screen, center=center, size=FIX_SIZE, color=FIX_COLOR, thickness=FIX_THICKNESS)
+
+
 def fixation_cross_screen(screen, clock, ms):
     t0 = pygame.time.get_ticks()
-    center = dish_center()
 
     while pygame.time.get_ticks() - t0 < ms:
         clock.tick(FPS)
@@ -2158,16 +2319,8 @@ def fixation_cross_screen(screen, clock, ms):
                 if is_hard_quit_event(ev):
                     quit_clean()
 
-        screen.fill(BG)
-
         # Fixation cross at the dish centre, where the sample appears
-        draw_fixation_cross(
-            screen,
-            center=center,
-            size=FIX_SIZE,
-            color=FIX_COLOR,
-            thickness=FIX_THICKNESS
-        )
+        draw_fixation_frame(screen)
 
         pygame.display.flip()
 
@@ -2328,13 +2481,13 @@ def draw_aid_recommendation_top_center(
     line_gap = max(1, S(4))
     detail_font = load_font(FONT_LIGHT, max(10, S(FONT_SMALL_BASE - 1)))
 
-    img_label = font_label.render("AID JUDGES:", True, WHITE)
+    img_label = font_label.render("AID JUDGES:", True, AID_TEXT_COLOR)
     img_main = None
     detail_imgs = []
 
     if show_value:
         phrase = f"{rec_label}"
-        col = WHITE if rec_label == "#####" else COLOR_TOKENS_AID.get(rec_label, WHITE)
+        col = AID_TEXT_COLOR if rec_label == "#####" else COLOR_TOKENS_AID.get(rec_label, AID_TEXT_COLOR)
         img_main = font_main.render(phrase, True, col)
 
         detail_lines = []
@@ -2347,7 +2500,7 @@ def draw_aid_recommendation_top_center(
             )
             detail_lines.append("Decision rule: Choose the higher-evidence category")
 
-        detail_imgs = [detail_font.render(line, True, WHITE) for line in detail_lines]
+        detail_imgs = [detail_font.render(line, True, AID_TEXT_COLOR) for line in detail_lines]
 
     total_height = img_label.get_height()
     if img_main is not None:
@@ -2642,7 +2795,7 @@ def show_block_intro(screen, clock, fonts, block_cfg, key_black_name, key_white_
         screen,
         [block_title(block_cfg["name"], block_cfg=block_cfg), "Press any key to begin"],
         fonts["body"],
-        WHITE,
+        TEXT_COLOR,
         rect=(0, 0, WIDTH, HEIGHT),
         line_spacing=S(14),
         vert_center=True,
@@ -2795,6 +2948,10 @@ def update_staircase_state(block_state, is_correct, trial_in_block, target_acc):
     return step_down_now, step_up_now
 
 
+LUMINANCE_FIELDS = ("stim_mean_lum", "stim_lum_diff_pct", "screen_lum_diff_pct", "lum_ref_5050",
+                    "brightness_disc_grey")
+
+
 def build_trial_row(participant_id, run_timestamp, keymap, block_name, block_idx, trial_number,
                     global_trial_index, block_cfg, block_state, trial_data, feedback_msg,
                     delta_realised, step_down_now, step_up_now):
@@ -2846,6 +3003,7 @@ def build_trial_row(participant_id, run_timestamp, keymap, block_name, block_idx
         "n_late_flips": trial_data["n_late_flips"],
         "max_flip_interval_s": trial_data["max_flip_interval_s"],
         "n_motion_steps": trial_data["n_motion_steps"],
+        **{field: trial_data.get(field) for field in LUMINANCE_FIELDS},
     }
 
 
@@ -2872,7 +3030,7 @@ def maybe_show_feedback(screen, clock, fonts, response, correct, feedback_on):
         text_color=feedback_color,
         prompt_text="Press any key to continue",
         prompt_font=fonts["body"],
-        prompt_color=WHITE,
+        prompt_color=TEXT_COLOR,
         min_show_ms=250,
     )
     return feedback_msg
@@ -2895,6 +3053,8 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
     vblack_prop, delta_realised = pick_trial_vblack_prop(block_state, trial_number - 1)
     dots, n_vblack, n_vwhite = make_trial_dots(N_DOTS, vblack_prop, center, DISH_RADIUS)
     stimulus = "BLACK" if n_vblack > n_vwhite else "WHITE"
+    # Luminance of this sample as drawn at onset (before onset: preparation time only).
+    lum_fields = stimulus_luminance_fields(dots, center)
 
     item = planned_trial(block_state, trial_number - 1)
     if item is not None and item["stimulus"] != stimulus:
@@ -3007,6 +3167,7 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
         "aid_correct": aid_correct,
         "aid_onset_ms_rel": None if aid_onset_s is None else (aid_onset_s - onset_s) * 1000.0,
         "n_motion_steps": motion_steps,
+        **lum_fields,
         **flips.summary(),
         **responses.result(),
     }, delta_realised
@@ -3127,7 +3288,7 @@ def show_block_complete_screen(screen, clock, font_body, block_name):
         screen,
         end_lines,
         font_body,
-        WHITE,
+        TEXT_COLOR,
         rect=(0, 0, WIDTH, HEIGHT),
         line_spacing=S(14),
         vert_center=True,
@@ -3249,6 +3410,7 @@ def run_experiment(args, timing):
     pygame.mouse.set_visible(True)  # Set 'False' to hide cursor
     initialize_ui_metrics(screen)
     fonts = load_ui_fonts()
+    calibrate_brightness_disc()
 
     # Alpha dot layer (draw dots here, then blit to screen)
     dot_layer = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
@@ -3345,8 +3507,6 @@ def run_experiment(args, timing):
                         clock=clock,
                         font=fonts["body"],
                         msg="Press any key to continue",
-                        bg_color=BG_INSTRUCTIONS,
-                        text_color=WHITE,
                     )
                 fixation_cross_screen(screen, clock, FIXATION_DURATION_MS)
 
@@ -3410,7 +3570,7 @@ def run_experiment(args, timing):
             "Please alert the experimenter now"
         ],
         fonts["body"],
-        WHITE,
+        TEXT_COLOR,
         rect=(0, 0, WIDTH, HEIGHT),
         line_spacing=S(14),
         vert_center=True,

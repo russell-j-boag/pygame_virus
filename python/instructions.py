@@ -1,9 +1,14 @@
 """
-Standalone instruction slides for the Virus Detection Task.
+Standalone instruction slides for the Virus Detection Task (eye-tracking version).
 
 - BACK button in bottom-left
 - NEXT button in bottom-right
 - Option/Alt + Q hard quits
+
+Pupil-ready display: the slides use the task's greyscale palette on the task
+background grey (python/virus_task.py), so no slide is much brighter or darker
+than the task screens, and the example trial looks exactly as in the task (the
+aid's label is one dark grey, never black or white text).
 """
 
 import sys
@@ -24,10 +29,20 @@ BASE_W, BASE_H = 1280, 720
 
 # Backgrounds and common colours
 BG = (128, 128, 128)              # main task background
-BG_INSTRUCTIONS = (40, 40, 40)
+BG_INSTRUCTIONS = BG              # slides share the task grey (pupil-ready display)
 BLACK = (0, 0, 0)
 WHITE = (255, 255, 255)
 LIGHT_GREY = (170, 170, 170)
+ELEMENT_COLOR = (20, 20, 20)      # = virus_task.ELEMENT_COLOR: text, arrows, aid label
+TEXT_COLOR = ELEMENT_COLOR
+AID_TEXT_COLOR = ELEMENT_COLOR
+CALL_OUT_BG = (190, 190, 190)     # callout boxes: light grey with a dark border and text
+CALL_OUT_BORDER = ELEMENT_COLOR
+BUTTON_FILL = ELEMENT_COLOR       # = virus_task button palette
+BUTTON_LABEL = (235, 235, 235)
+BUTTON_DISABLED_FILL = (160, 160, 160)
+BUTTON_DISABLED_EDGE = (130, 130, 130)
+BUTTON_DISABLED_LABEL = (115, 115, 115)
 VBLACK = BLACK
 VWHITE = WHITE
 DISH_FILL = (128, 128, 128)   # neutral mid-grey (halfway between black/white)
@@ -55,6 +70,7 @@ FONT_AID_BASE       = 32
 FONT_LIGHT = "Roboto-Light.ttf"
 FONT_BOLD = "Roboto-Bold.ttf"
 FONT_DIR_CANDIDATES = [
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts"),  # next to this script
     os.path.join(os.sep, "python", "fonts"),  # /python/fonts
     os.path.join("python", "fonts"),          # python/fonts
     os.path.join(".", "python", "fonts"),     # ./python/fonts
@@ -68,7 +84,7 @@ VEL_MAX_BASE        = 0.16
 VEL_INIT_RANGE_BASE = 0.5
 COLLISION_DAMPING   = 0.9
 
-COLOR_TOKENS_AID = {"BLACK": VBLACK, "WHITE": VWHITE}
+COLOR_TOKENS_AID = {}   # pupil-ready: the aid label is one grey (virus_task.TEXT_COLORING_AID_ON = False)
 
 # -----------------------------
 # Placeholder slides
@@ -84,7 +100,20 @@ SLIDES = [
             "For simplicity, we will call them V-BLACK and V-WHITE. "
             "You'll be shown a similar number of V-BLACK and V-WHITE samples. \n"
             "Your job is to evaluate the following samples to determine which virus is present.\n\n"
-            "The following screens will help you get familiar with the task"
+            "The following screens will help you get familiar with the task."
+        ),
+    },
+    {
+        "kind": "text",
+        "title": "EYE TRACKING",
+        "body": (
+            "We will record where you look on the screen with an eye tracker, a small camera below the display.\n\n"
+            "Please rest your chin on the chin rest and your forehead against the bar, and keep your head as still "
+            "as you can while the trials are running.\n\n"
+            "Before the first block, and sometimes between blocks, you will see a series of dots. Look at the centre "
+            "of each dot until it moves. The experimenter will check the camera between blocks.\n\n"
+            "You can blink as usual. If you need to move or take a break, wait until the message "
+            "'Press any key to continue' is showing."
         ),
     },
     {
@@ -139,33 +168,6 @@ SLIDES = [
     },
     {
         "kind": "text",
-        "title": "TRANSPARENCY LEVELS",
-        "body": (
-            "Across automation blocks, the aid may present different levels of explanatory transparency. "
-            "Sometimes it will show only a recommendation. In other blocks it may also show a brief reason, "
-            "or more detailed information about the evidence and decision rule."
-        ),
-    },
-    {
-        "kind": "automation_example",
-        "aid_label": "BLACK",
-        "transparency_level": "none",
-        "callout": "transparency_none",
-    },
-    {
-        "kind": "automation_example",
-        "aid_label": "BLACK",
-        "transparency_level": "low",
-        "callout": "transparency_low",
-    },
-    {
-        "kind": "automation_example",
-        "aid_label": "BLACK",
-        "transparency_level": "high",
-        "callout": "transparency_high",
-    },
-    {
-        "kind": "text",
         "title": "PERFORMANCE", 
         "body": (
             "We will keep an ongoing tally of your performance. "
@@ -173,15 +175,15 @@ SLIDES = [
             "You will have up to 10 seconds to respond per trial. "
             "Incorrect responses and responses not made before the deadline will reduce your performance score, so try "
             "to respond as quickly and accurately as possible.\n\n"
-            "You may take short breaks at any time between trials\n\n"
+            "You may take short breaks at any time between trials.\n\n"
         ),
     },
     {
         "kind": "text",
         "title": "INSTRUCTIONS COMPLETE", 
         "body": (
-            "You will now begin your first block of trials\n\n"
-            "Please let the experimenter know if you have any questions"
+            "You will now begin your first block of trials.\n\n"
+            "Please let the experimenter know if you have any questions."
         ),
     },
 ]
@@ -427,12 +429,12 @@ def draw_button(
     label,
     font,
     enabled=True,
-    fill_enabled=(50, 50, 50),
-    fill_disabled=(35, 35, 35),
-    border_enabled=WHITE,
-    border_disabled=(110, 110, 110),
-    text_enabled=WHITE,
-    text_disabled=(140, 140, 140),
+    fill_enabled=BUTTON_FILL,
+    fill_disabled=BUTTON_DISABLED_FILL,
+    border_enabled=BUTTON_FILL,
+    border_disabled=BUTTON_DISABLED_EDGE,
+    text_enabled=BUTTON_LABEL,
+    text_disabled=BUTTON_DISABLED_LABEL,
 ):
     radius = max(1, S(10))
 
@@ -490,11 +492,11 @@ def measure_callout_box(title, body, font_title, font_body):
   
 def draw_callout_box(surface, title, body, rect, font_title, font_body):
     """
-    Simple dark instruction-style overlay callout box.
+    Instruction callout box: light grey with a dark border and dark text.
     rect = pygame.Rect(...)
     """
-    box_fill = (30, 30, 30)
-    box_border = WHITE
+    box_fill = CALL_OUT_BG
+    box_border = CALL_OUT_BORDER
     pad_x = S(16)
     pad_y = S(14)
     line_gap = S(8)
@@ -506,7 +508,7 @@ def draw_callout_box(surface, title, body, rect, font_title, font_body):
     ty = rect.y + pad_y
     tw = rect.width - 2 * pad_x
 
-    title_img = font_title.render(title, True, WHITE)
+    title_img = font_title.render(title, True, TEXT_COLOR)
     surface.blit(title_img, (tx, ty))
 
     body_y = ty + title_img.get_height() + line_gap
@@ -514,7 +516,7 @@ def draw_callout_box(surface, title, body, rect, font_title, font_body):
         surface,
         body,
         font_body,
-        WHITE,
+        TEXT_COLOR,
         (tx, body_y, tw, rect.height - (body_y - rect.y) - pad_y),
         y_start=body_y,
         line_spacing=S(6),
@@ -522,7 +524,7 @@ def draw_callout_box(surface, title, body, rect, font_title, font_body):
     )
  
     
-def draw_arrow(surface, start, end, color=WHITE, width=2, head_len=None, head_angle_deg=19):
+def draw_arrow(surface, start, end, color=ELEMENT_COLOR, width=2, head_len=None, head_angle_deg=19):
     if head_len is None:
         head_len = S(12)
 
@@ -576,7 +578,7 @@ def draw_example_task_display(
     """
     Frozen example of a task trial for instruction slides.
     """
-    center = (WIDTH // 2, HEIGHT // 2 + S(20))
+    center = (WIDTH // 2, HEIGHT // 2 + S(20))   # = virus_task.dish_center()
 
     # fixed example stimulus (generated once only)
     cached = get_example_dots(center, DISH_RADIUS)
@@ -694,7 +696,7 @@ def draw_example_task_slide(
             screen,
             rect_timer.midtop,
             target,
-            color=WHITE,
+            color=ELEMENT_COLOR,
             width=max(1, S(2)),
         )
 
@@ -723,7 +725,7 @@ def draw_example_task_slide(
             screen,
             rect_aid.midright,
             target,
-            color=WHITE,
+            color=ELEMENT_COLOR,
             width=max(1, S(2)),
         )
 
@@ -753,7 +755,7 @@ def draw_example_task_slide(
             screen,
             rect_stim.midright,
             stim_target,
-            color=WHITE,
+            color=ELEMENT_COLOR,
             width=max(1, S(2)),
         )
         
@@ -774,7 +776,7 @@ def draw_example_task_slide(
             screen,
             rect_prog.midtop,
             meta["progress_anchor"],
-            color=WHITE,
+            color=ELEMENT_COLOR,
             width=max(1, S(2)),
         )
 
@@ -808,7 +810,7 @@ def draw_example_task_slide(
             screen,
             rect_keys.midbottom,
             target,
-            color=WHITE,
+            color=ELEMENT_COLOR,
             width=max(1, S(2)),
         )
     
@@ -863,7 +865,7 @@ def draw_automation_example_slide(
             screen,
             rect.midright,
             target,
-            color=WHITE,
+            color=ELEMENT_COLOR,
             width=max(1, S(2)),
         )
 
@@ -891,7 +893,7 @@ def draw_automation_example_slide(
             screen,
             rect.midleft,
             target,
-            color=WHITE,
+            color=ELEMENT_COLOR,
             width=max(1, S(2)),
         )
 
@@ -921,7 +923,7 @@ def draw_automation_example_slide(
             screen,
             rect.midright,
             target,
-            color=WHITE,
+            color=ELEMENT_COLOR,
             width=max(1, S(2)),
         )
 
@@ -951,7 +953,7 @@ def draw_automation_example_slide(
             screen,
             rect.midleft,
             target,
-            color=WHITE,
+            color=ELEMENT_COLOR,
             width=max(1, S(2)),
         )
     elif callout == "transparency_none":
@@ -966,7 +968,7 @@ def draw_automation_example_slide(
             meta["aid_rect"].midleft[0] - AID_ARROW_PAD,
             meta["aid_rect"].midleft[1],
         )
-        draw_arrow(screen, rect.midright, target, color=WHITE, width=max(1, S(2)))
+        draw_arrow(screen, rect.midright, target, color=ELEMENT_COLOR, width=max(1, S(2)))
     elif callout == "transparency_low":
         title = "Low transparency"
         body = (
@@ -980,7 +982,7 @@ def draw_automation_example_slide(
             detail_rect.right + AID_ARROW_PAD,
             detail_rect.centery,
         )
-        draw_arrow(screen, rect.midleft, target, color=WHITE, width=max(1, S(2)))
+        draw_arrow(screen, rect.midleft, target, color=ELEMENT_COLOR, width=max(1, S(2)))
     elif callout == "transparency_high":
         title = "High transparency"
         body = (
@@ -995,7 +997,7 @@ def draw_automation_example_slide(
             detail_rect.left - AID_ARROW_PAD,
             detail_rect.centery,
         )
-        draw_arrow(screen, rect.midright, target, color=WHITE, width=max(1, S(2)))
+        draw_arrow(screen, rect.midright, target, color=ELEMENT_COLOR, width=max(1, S(2)))
         
     
 def sample_points_in_circle(n, center, radius):
@@ -1165,13 +1167,13 @@ def draw_aid_recommendation_top_center(
     line_gap = max(1, S(4))
     detail_font = load_font(FONT_LIGHT, max(10, S(FONT_SMALL_BASE - 1)))
 
-    img_label = font_label.render("AID JUDGES:", True, WHITE)
+    img_label = font_label.render("AID JUDGES:", True, AID_TEXT_COLOR)
     img_main = None
     detail_imgs = []
 
     if show_value:
         phrase = f"{rec_label}"
-        col = COLOR_TOKENS_AID.get(rec_label, WHITE)
+        col = COLOR_TOKENS_AID.get(rec_label, AID_TEXT_COLOR)
         img_main = font_main.render(phrase, True, col)
 
         detail_lines = []
@@ -1184,7 +1186,7 @@ def draw_aid_recommendation_top_center(
             )
             detail_lines.append("Decision rule: Choose the higher-evidence category")
 
-        detail_imgs = [detail_font.render(line, True, WHITE) for line in detail_lines]
+        detail_imgs = [detail_font.render(line, True, AID_TEXT_COLOR) for line in detail_lines]
 
     total_height = img_label.get_height()
     if img_main is not None:
@@ -1250,7 +1252,7 @@ def draw_slide(screen, font_title, font_body, font_button, font_small, font_aid_
         total_h = title_h + gap_title_to_body + body_h
         start_y = HEIGHT // 2 - total_h // 2
 
-        title_img = font_title.render(title, True, WHITE)
+        title_img = font_title.render(title, True, TEXT_COLOR)
         screen.blit(title_img, (WIDTH // 2 - title_img.get_width() // 2, start_y))
 
         y = start_y + title_h + gap_title_to_body
@@ -1259,7 +1261,7 @@ def draw_slide(screen, font_title, font_body, font_button, font_small, font_aid_
             screen,
             body,
             font_body,
-            WHITE,
+            TEXT_COLOR,
             body_rect,
             y_start=y,
             line_spacing=line_spacing,
@@ -1311,6 +1313,33 @@ def draw_slide(screen, font_title, font_body, font_button, font_small, font_aid_
 # -----------------------------
 # Main
 # -----------------------------
+def configure_display(screen):
+    """Set the geometry globals for this screen; return the slide fonts (also used by tests / screen capture)."""
+    global WIDTH, HEIGHT, UI_SCALE, DISH_RADIUS, DOT_RADIUS, PB_W, PB_H, PB_PAD
+    global VEL_WANDER_SD, VEL_MAX, VEL_INIT_RANGE, EXAMPLE_DOTS_CACHE
+    WIDTH, HEIGHT = screen.get_size()
+    UI_SCALE = compute_ui_scale(WIDTH, HEIGHT)
+
+    DISH_RADIUS = S(DISH_RADIUS_BASE)
+    DOT_RADIUS = max(1, S(DOT_RADIUS_BASE))
+    PB_W = S(PB_W_BASE)
+    PB_H = S(PB_H_BASE)
+    PB_PAD = S(PB_PAD_BASE)
+
+    VEL_WANDER_SD  = SF(VEL_WANDER_SD_BASE)
+    VEL_MAX        = SF(VEL_MAX_BASE)
+    VEL_INIT_RANGE = SF(VEL_INIT_RANGE_BASE)
+    EXAMPLE_DOTS_CACHE = None
+
+    font_title = load_font(FONT_LIGHT, max(12, S(FONT_TITLE_BASE)))
+    font_body = load_font(FONT_LIGHT, max(10, S(FONT_BODY_BASE)))
+    font_button = load_font(FONT_LIGHT, max(10, S(FONT_BUTTON_BASE)))
+    font_small = load_font(FONT_LIGHT, max(9, S(18)))
+    font_aid_label = load_font(FONT_LIGHT, max(9, S(20)))
+    font_aid = load_font(FONT_BOLD, max(10, S(32)))
+    return font_title, font_body, font_button, font_small, font_aid_label, font_aid
+
+
 def main():
     random.seed(1234)
     pygame.init()
@@ -1325,31 +1354,7 @@ def main():
     else:
         screen = pygame.display.set_mode((BASE_W, BASE_H))
 
-    global WIDTH, HEIGHT
-    WIDTH, HEIGHT = screen.get_size()
-
-    global UI_SCALE
-    UI_SCALE = compute_ui_scale(WIDTH, HEIGHT)
-
-    global DISH_RADIUS, DOT_RADIUS, PB_W, PB_H, PB_PAD
-    DISH_RADIUS = S(DISH_RADIUS_BASE)
-    DOT_RADIUS = max(1, S(DOT_RADIUS_BASE))
-    PB_W = S(PB_W_BASE)
-    PB_H = S(PB_H_BASE)
-    PB_PAD = S(PB_PAD_BASE)
-    
-    global VEL_WANDER_SD, VEL_MAX, VEL_INIT_RANGE
-
-    VEL_WANDER_SD  = SF(VEL_WANDER_SD_BASE)
-    VEL_MAX        = SF(VEL_MAX_BASE)
-    VEL_INIT_RANGE = SF(VEL_INIT_RANGE_BASE)
-
-    font_title = load_font(FONT_LIGHT, max(12, S(FONT_TITLE_BASE)))
-    font_body = load_font(FONT_LIGHT, max(10, S(FONT_BODY_BASE)))
-    font_button = load_font(FONT_LIGHT, max(10, S(FONT_BUTTON_BASE)))
-    font_small = load_font(FONT_LIGHT, max(9, S(18)))
-    font_aid_label = load_font(FONT_LIGHT, max(9, S(20)))
-    font_aid = load_font(FONT_BOLD, max(10, S(32)))
+    font_title, font_body, font_button, font_small, font_aid_label, font_aid = configure_display(screen)
 
     clock = pygame.time.Clock()
     current_slide = 0

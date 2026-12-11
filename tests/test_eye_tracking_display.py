@@ -1,0 +1,324 @@
+"""Pupil-ready display: greyscale, near-constant luminance between samples.
+
+Renders (SDL dummy driver, no window) the task's in-block frames at two
+resolutions:
+
+  * trial frames with 50/50 samples: CALIBRATION (no banner), MANUAL (masked
+    "#####" banner), AUTOMATION1 (95%) and AUTOMATION2 (65%) with BLACK and WHITE
+    recommendations, early / mid / late in a block (the progress bar fills);
+  * fixation (brightness disc + cross), feedback (CORRECT / INCORRECT / TOO SLOW)
+    and the in-block "Press any key to continue" prompt;
+
+and checks that
+
+  * every pixel is grey (R == G == B; no coloured text, banners or flashes);
+  * the mean luminance of every frame (linearised sRGB, Rec.709 weights) is within
+    +/-2% of the mean over the 50/50 trial frames;
+  * the per-trial luminance columns are exact (they equal a numpy measurement of
+    the rendered trial frame) and have the expected sign for V-BLACK / V-WHITE;
+  * the pre-task instruction slides are grey too.
+
+The stimulus itself is not luminance-matched (that would remove the task): the
+table also reports frames at the largest and a typical delta, so the size of the
+stimulus-driven luminance change is documented.
+
+Run as a script to print the luminance table:
+  python tests/test_eye_tracking_display.py --table
+"""
+
+import os
+from pathlib import Path
+import random
+import statistics
+import sys
+import unittest
+
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "python"))
+sys.path.insert(0, str(ROOT / "tests"))
+import numpy as np
+import pygame
+import virus_task as task
+import instructions
+
+TOLERANCE = 0.02
+RESOLUTIONS = ((1280, 720), (1920, 1080))
+TYPICAL_DELTA = 0.03
+
+
+def linear(a):
+    a = np.asarray(a, dtype=float) / 255.0
+    return np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
+
+
+def mean_luminance(surface) -> float:
+    lin = linear(pygame.surfarray.array3d(surface))
+    return float((0.2126 * lin[..., 0] + 0.7152 * lin[..., 1] + 0.0722 * lin[..., 2]).mean())
+
+
+def is_grey(surface) -> bool:
+    a = pygame.surfarray.array3d(surface)
+    return bool((a[..., 0] == a[..., 1]).all() and (a[..., 1] == a[..., 2]).all())
+
+
+def dish_mask(w, h):
+    tmp = pygame.Surface((w, h))
+    tmp.fill((0, 0, 0))
+    pygame.draw.circle(tmp, (255, 255, 255), task.dish_center(), task.DISH_RADIUS, 0)
+    return pygame.surfarray.array3d(tmp)[..., 0] == 255
+
+
+def aid_payload(block, label=None):
+    if block in ("AUTOMATION1", "AUTOMATION2"):
+        return {"mode": "automation", "label": label, "visible": True, "transparency_level": "none",
+                "evidence_black_pct": None, "evidence_white_pct": None}
+    return {"mode": "masked" if block == "MANUAL" else "none", "label": None, "visible": True,
+            "transparency_level": "none", "evidence_black_pct": None, "evidence_white_pct": None}
+
+
+def setup(w, h):
+    screen = pygame.display.set_mode((w, h))
+    task.initialize_ui_metrics(screen)
+    fonts = task.load_ui_fonts()
+    task.calibrate_brightness_disc()
+    return screen, fonts
+
+
+def render_frames(w, h, n_reps=2, seed=3):
+    """{frame name: [(luminance, grey, extra), ...]} for one resolution."""
+    screen, fonts = setup(w, h)
+    layer = pygame.Surface((w, h), pygame.SRCALPHA)
+    center = task.dish_center()
+    random.seed(seed)
+    frames = {}
+
+    def add(name, extra=None):
+        frames.setdefault(name, []).append((mean_luminance(screen), is_grey(screen), extra))
+
+    n_trials = task.MAIN_BLOCK_N_TRIALS
+    for block, labels in (("CALIBRATION", (None,)), ("MANUAL", (None,)),
+                          ("AUTOMATION1", ("BLACK", "WHITE")), ("AUTOMATION2", ("BLACK", "WHITE"))):
+        acc = task.AID_ACCURACY_BY_BLOCK.get(block)
+        for label in labels:
+            for trials_left in (n_trials, n_trials // 2, 1):
+                for _ in range(n_reps):
+                    dots, _, _ = task.make_trial_dots(task.N_DOTS, 0.5, center, task.DISH_RADIUS)
+                    ui = {"fonts": fonts, "key_names": {"black": "D", "white": "J"},
+                          "trials_left": trials_left, "n_trials": n_trials}
+                    task.draw_trial_frame(screen, layer, dots, center, aid_payload(block, label), ui, ms_left=6400)
+                    name = f"trial {block}" + (f" ({acc:.2f}) aid {label}" if label else "")
+                    add(name)
+    # Stimulus frames (MANUAL banner, mid-block): 50/50 and +/- delta.
+    ui = {"fonts": fonts, "key_names": {"black": "D", "white": "J"},
+          "trials_left": n_trials // 2, "n_trials": n_trials}
+    for name, prop in (("stim 50/50", 0.5),
+                       (f"stim V-BLACK +{TYPICAL_DELTA:.2f}", 0.5 + TYPICAL_DELTA),
+                       (f"stim V-WHITE -{TYPICAL_DELTA:.2f}", 0.5 - TYPICAL_DELTA),
+                       (f"stim V-BLACK max +{task.DELTA_MAX:.2f}", 0.5 + task.DELTA_MAX),
+                       (f"stim V-WHITE max -{task.DELTA_MAX:.2f}", 0.5 - task.DELTA_MAX)):
+        for _ in range(n_reps):
+            dots, _, _ = task.make_trial_dots(task.N_DOTS, prop, center, task.DISH_RADIUS)
+            task.draw_trial_frame(screen, layer, dots, center, aid_payload("MANUAL"), ui, ms_left=6400)
+            add(name, task.stimulus_luminance_fields(dots, center))
+    task.draw_fixation_frame(screen)
+    add("fixation")
+    for msg in ("CORRECT", "INCORRECT", "TOO SLOW"):
+        task.draw_feedback_screen_state(screen, fonts["feedback"], msg, prompt_font=fonts["body"])
+        add(f"feedback {msg}")
+    task.draw_press_any_key_state(screen, fonts["body"])
+    add("press any key")
+    return frames
+
+
+def luminance_table():
+    pygame.init()
+    out = []
+    for w, h in RESOLUTIONS:
+        frames = render_frames(w, h)
+        trial = [v for k, vals in frames.items() if k.startswith("trial") for v, _, _ in vals]
+        ref = statistics.mean(trial)
+        for name, vals in frames.items():
+            lum = [v for v, _, _ in vals]
+            extras = [e for _, _, e in vals if e]
+            out.append(dict(
+                resolution=f"{w}x{h}", frame=name, n=len(vals), mean=statistics.mean(lum),
+                dev_pct=100 * (statistics.mean(lum) / ref - 1),
+                min_pct=100 * (min(lum) / ref - 1), max_pct=100 * (max(lum) / ref - 1),
+                grey=all(g for _, g, _ in vals), ref=ref, disc_grey=task.BRIGHTNESS_DISC_COLOR[0],
+                stim_lum_diff_pct=statistics.mean(e["stim_lum_diff_pct"] for e in extras) if extras else None,
+                screen_lum_diff_pct=statistics.mean(e["screen_lum_diff_pct"] for e in extras) if extras else None,
+            ))
+    return out
+
+
+class LuminanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.table = luminance_table()
+
+    def rows(self, prefix=""):
+        return [r for r in self.table if r["frame"].startswith(prefix)]
+
+    def test_all_frames_are_grey(self):
+        for row in self.table:
+            self.assertTrue(row["grey"], row)
+
+    def test_between_sample_frames_within_two_percent_of_trial_mean(self):
+        for row in self.table:
+            if row["frame"].startswith("stim") and row["frame"] != "stim 50/50":
+                continue   # the stimulus itself: reported, not matched
+            self.assertLessEqual(abs(row["min_pct"]), 100 * TOLERANCE, row)
+            self.assertLessEqual(abs(row["max_pct"]), 100 * TOLERANCE, row)
+
+    def test_every_condition_rendered(self):
+        names = {r["frame"] for r in self.table}
+        for needed in ("fixation", "trial CALIBRATION", "trial MANUAL", "feedback CORRECT", "feedback INCORRECT",
+                       "feedback TOO SLOW", "press any key",
+                       "trial AUTOMATION1 (0.95) aid BLACK", "trial AUTOMATION1 (0.95) aid WHITE",
+                       "trial AUTOMATION2 (0.65) aid BLACK", "trial AUTOMATION2 (0.65) aid WHITE"):
+            self.assertIn(needed, names)
+
+    def test_stimulus_luminance_columns_have_the_expected_sign_and_size(self):
+        for row in self.rows("stim"):
+            if "V-BLACK" in row["frame"]:
+                self.assertLess(row["stim_lum_diff_pct"], 0, row)
+                self.assertLess(row["dev_pct"], 0, row)
+            elif "V-WHITE" in row["frame"]:
+                self.assertGreater(row["stim_lum_diff_pct"], 0, row)
+                self.assertGreater(row["dev_pct"], 0, row)
+            else:
+                self.assertLess(abs(row["stim_lum_diff_pct"]), 1.0, row)
+            # The logged whole-screen change tracks the measured frame change (HUD excluded).
+            self.assertAlmostEqual(row["screen_lum_diff_pct"], row["dev_pct"], delta=1.0)
+
+    def test_palette_is_greyscale(self):
+        for name in ("BG", "BG_INSTRUCTIONS", "ELEMENT_COLOR", "TEXT_COLOR", "AID_TEXT_COLOR", "FIX_COLOR",
+                     "FEEDBACK_CORRECT_COLOR", "FEEDBACK_ERROR_COLOR", "FEEDBACK_SLOW_COLOR", "DISH_FILL",
+                     "BRIGHTNESS_DISC_COLOR", "BUTTON_FILL", "BUTTON_LABEL", "BUTTON_DISABLED_FILL",
+                     "SLIDER_TRACK_COLOR", "INPUT_BORDER_INACTIVE"):
+            c = getattr(task, name)
+            self.assertEqual(len(set(c[:3])), 1, name)
+        self.assertFalse(task.TEXT_COLORING_AID_ON)
+        self.assertEqual(task.COLOR_TOKENS_AID, {})
+        self.assertEqual(task.BG_INSTRUCTIONS, task.BG)
+
+
+class StimulusLuminanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pygame.init()
+
+    def test_measurement_equals_the_rendered_dish(self):
+        for w, h in RESOLUTIONS:
+            screen, fonts = setup(w, h)
+            layer = pygame.Surface((w, h), pygame.SRCALPHA)
+            center = task.dish_center()
+            mask = dish_mask(w, h)
+            ui = {"fonts": fonts, "key_names": {"black": "D", "white": "J"}, "trials_left": 10, "n_trials": 200}
+            random.seed(11)
+            for prop in (0.25, 0.47, 0.5, 0.53, 0.75):
+                dots, _, _ = task.make_trial_dots(task.N_DOTS, prop, center, task.DISH_RADIUS)
+                task.draw_trial_frame(screen, layer, dots, center, aid_payload("CALIBRATION"), ui, ms_left=5000)
+                truth = float(linear(pygame.surfarray.array3d(screen)[..., 0])[mask].mean())
+                self.assertAlmostEqual(task.measure_dish_luminance(dots, center), truth, places=9,
+                                       msg=f"{w}x{h} prop {prop}")
+
+    def test_disc_matches_the_5050_reference(self):
+        for w, h in RESOLUTIONS + ((1512, 982), (2560, 1440)):
+            setup(w, h)
+            grey = task.BRIGHTNESS_DISC_COLOR[0]
+            self.assertLess(abs(task.grey_luminance(grey) / task.LUM_REF_DISH - 1), 0.01, (w, h, grey))
+            self.assertGreater(grey, task.DISH_FILL[0])
+
+    def test_calibration_leaves_the_random_stream_alone(self):
+        setup(1280, 720)
+        random.seed(5)
+        a = [random.random() for _ in range(3)]
+        random.seed(5)
+        task.calibrate_brightness_disc()
+        b = [random.random() for _ in range(3)]
+        self.assertEqual(a, b)
+
+    def test_fixation_frame_layout(self):
+        screen, _ = setup(1280, 720)
+        task.draw_fixation_frame(screen)
+        cx, cy = task.dish_center()
+        self.assertEqual(tuple(screen.get_at((cx, cy)))[:3], task.FIX_COLOR)
+        self.assertEqual(tuple(screen.get_at((cx + task.DISH_RADIUS // 2, cy + task.DISH_RADIUS // 2)))[:3],
+                         task.BRIGHTNESS_DISC_COLOR)
+        self.assertEqual(tuple(screen.get_at((5, 5)))[:3], task.BG)
+
+    def test_luminance_fields_are_empty_before_calibration(self):
+        saved = task.LUM_REF_DISH
+        try:
+            task.LUM_REF_DISH = None
+            self.assertEqual(task.stimulus_luminance_fields([], (0, 0)), dict.fromkeys(task.LUMINANCE_FIELDS))
+        finally:
+            task.LUM_REF_DISH = saved
+
+    def test_trial_rows_carry_the_luminance_columns(self):
+        from test_display_timing import VsyncFakeTiming, run_vsync_trial
+        setup(1280, 720)
+        timing = VsyncFakeTiming(refresh_hz=60, draw_s=.004)
+        timing.respond_at(.5, "D")
+        install = timing.install
+        timing.install = lambda stack, module: install(stack, module, real_dots=True)   # real samples
+        row, _ = run_vsync_trial(timing)
+        for field in task.LUMINANCE_FIELDS:
+            self.assertIsNotNone(row[field], field)
+        self.assertEqual(row["brightness_disc_grey"], task.BRIGHTNESS_DISC_COLOR[0])
+        self.assertEqual(row["lum_ref_5050"], round(task.LUM_REF_DISH, 6))
+        black = row["vblack_prop"] > 0.5
+        self.assertEqual(row["stim_lum_diff_pct"] < 0, black)
+
+
+class InstructionSlideTests(unittest.TestCase):
+    def test_slides_are_grey_and_on_the_task_background(self):
+        pygame.init()
+        screen = pygame.display.set_mode((1280, 720))
+        fonts = instructions.configure_display(screen)
+        title, body, button, small, aid_label, aid = fonts
+        random.seed(1234)
+        for i, slide in enumerate(instructions.SLIDES):
+            instructions.draw_slide(screen, title, body, button, small, aid_label, aid, i)
+            self.assertTrue(is_grey(screen), (i, slide.get("title"), slide.get("callout")))
+            self.assertEqual(tuple(screen.get_at((3, 3)))[:3], task.BG, i)
+            lum = mean_luminance(screen)
+            self.assertLess(abs(lum / task.grey_luminance(128) - 1), 0.25, (i, lum))
+
+    def test_no_transparency_level_slides(self):
+        callouts = {s.get("callout") for s in instructions.SLIDES}
+        titles = {s.get("title") for s in instructions.SLIDES}
+        self.assertFalse({"transparency_none", "transparency_low", "transparency_high"} & callouts)
+        self.assertNotIn("TRANSPARENCY LEVELS", titles)
+        self.assertIn("EYE TRACKING", titles)
+
+
+def tearDownModule():
+    """Leave the module state as a bare import has it (other test modules run trials uncalibrated)."""
+    task.LUM_REF_DISH = None
+    task.LUM_REF_SCREEN = None
+    task.BRIGHTNESS_DISC_COLOR = task.DISH_FILL
+
+
+def print_table():
+    rows = luminance_table()
+    for res in dict.fromkeys(r["resolution"] for r in rows):
+        sub = [r for r in rows if r["resolution"] == res]
+        print(f"\n{res}: 50/50 trial-frame mean luminance {sub[0]['ref']:.5f} (linear, Rec.709); "
+              f"brightness disc grey {sub[0]['disc_grey']}")
+        print(f"{'frame':<38}{'n':>4}{'mean':>10}{'dev %':>8}{'min %':>8}{'max %':>8}{'dish %':>9}  grey")
+        for r in sub:
+            dish = f"{r['stim_lum_diff_pct']:+9.2f}" if r["stim_lum_diff_pct"] is not None else " " * 9
+            print(f"{r['frame']:<38}{r['n']:>4}{r['mean']:>10.5f}{r['dev_pct']:>+8.2f}"
+                  f"{r['min_pct']:>+8.2f}{r['max_pct']:>+8.2f}{dish}  {r['grey']}")
+
+
+if __name__ == "__main__":
+    if "--table" in sys.argv:
+        print_table()
+    else:
+        unittest.main()
