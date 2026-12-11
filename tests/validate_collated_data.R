@@ -155,7 +155,7 @@ check_rows(aided | (is.na(d$aid_label) & is.na(d$aid_correct) & is.na(d$aid_accu
 section("Samples and difficulty (staircase replayed; fixed delta from the calibration summary)")
 signed <- d$vblack_prop - 0.5
 check_rows(d$n_vblack + d$n_vwhite == n_dots, sprintf("n_vblack + n_vwhite == %d", n_dots), d)
-check_rows(abs(d$n_vblack - n_dots * d$vblack_prop) <= 0.5 + 1e-9, "n_vblack == round(3600 * vblack_prop)", d)
+check_rows(abs(d$n_vblack - n_dots * d$vblack_prop) <= 0.5 + 1e-9, sprintf("n_vblack == round(%d * vblack_prop)", n_dots), d)
 check_rows((d$n_vblack > d$n_vwhite) == (d$stimulus == "BLACK"), "stimulus is BLACK iff n_vblack > n_vwhite", d)
 st <- design$staircase
 check_rows(abs(signed) >= st$delta_min - 1e-12 & abs(signed) <= st$delta_max + 1e-12,
@@ -521,11 +521,23 @@ min_sep <- design$aoi_min_separation_px
 names_ <- design$aoi_names
 raw <- lapply(all_aoi, shrink)
 nominal <- design$aoi_pad_deg * d$px_per_deg
+inflate <- function(a, p) { a$x <- a$x - p; a$y <- a$y - p; a$w <- a$w + 2 * p; a$h <- a$h + 2 * p; a }
+pair_limit <- function(a, b) {   # largest equal pad <= 1 deg keeping a and b (padded alike) >= min_sep apart
+  full <- gap(inflate(a, nominal), inflate(b, nominal)) >= min_sep
+  lo <- 0 * nominal; hi <- nominal
+  for (i in 1:60) {                # bisection (exact shapes: near a rectangle corner the gap shrinks faster than 2p)
+    mid <- (lo + hi) / 2
+    ok <- gap(inflate(a, mid), inflate(b, mid)) >= min_sep
+    lo <- ifelse(ok, mid, lo); hi <- ifelse(ok, hi, mid)
+  }
+  ifelse(full, nominal, lo)
+}
 for (a in names_) {
   others <- setdiff(names_, a)
-  limit <- Reduce(pmin, lapply(others, function(b) (gap(raw[[a]], raw[[b]]) - min_sep) / 2), nominal)
+  limit <- Reduce(pmin, lapply(others, function(b) pair_limit(raw[[a]], raw[[b]])), nominal)
   check_rows(abs(all_aoi[[a]]$pad - limit) < 2e-3,
-             sprintf("%s pad == min(1 deg, (gap to nearest AOI - %g px) / 2)", a, min_sep), d)
+             sprintf("%s pad == min(1 deg, largest pad keeping every neighbour (padded alike) >= %g px away)",
+                     a, min_sep), d)
 }
 for (i in seq_along(names_)) for (k in seq_along(names_)) if (i < k) {
   a <- all_aoi[[names_[i]]]; b <- all_aoi[[names_[k]]]

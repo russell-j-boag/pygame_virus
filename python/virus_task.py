@@ -342,11 +342,12 @@ def SP(x):  # scale padding/spacing; keeps ints
     return int(round(x * UI_SCALE))
   
 # Base geometry
-DISH_RADIUS_BASE = 260
-# Dish centre this far below the screen centre (base px). Set so that, at the
-# 53 cm / 60 cm placeholder geometry at 1920x1080, the aid banner and the dish
-# are > 2 deg + 1 px apart (both AOIs keep the full 1 deg pad): ring at y 198-984.
-DISH_CENTER_DY_BASE = 34
+# The dish keeps the original position (DISH_CENTER_DY_BASE 20) but is about 5%
+# smaller than the original 260 so that, at the 53 cm / 60 cm placeholder
+# geometry, the aid banner and the dish are > 2 deg + 1 px apart and both AOIs
+# keep the full 1 deg pad at 1920x1080 and 1280x720 (ring y 198-942 at 1080).
+DISH_RADIUS_BASE = 246
+DISH_CENTER_DY_BASE = 20   # dish centre this far below the screen centre (base px)
 
 # Response labels ("V-BLACK / Press D" left, "V-WHITE / Press J" right, or the
 # flipped meanings): two columns at the bottom of the screen, under the dish
@@ -356,9 +357,12 @@ DISH_CENTER_DY_BASE = 34
 # box stays > 2 deg from the dish circle (RESP and STIM padded AOIs > 1 deg apart).
 RESP_LABEL_BOTTOM_MARGIN_BASE = 8   # bottom of the label block above the screen bottom (base px)
 RESP_LABEL_LINE_GAP_BASE = 3        # between "V-BLACK" and "Press D" (base px)
-RESP_LABEL_INNER_X_BASE = 224       # screen centre to each column's inner edge (base px)
+RESP_LABEL_INNER_X_BASE = 120       # screen centre to each column's inner edge (base px)
 DOT_RADIUS_BASE  = 3
-N_DOTS = 3600
+# The original 3600 dots scaled with the dish area (3600 x (246/260)^2 = 3222.6)
+# to keep the dot density, rounded to the nearest EVEN count so a 50/50 sample
+# exists exactly and the hardest sample (DELTA_MIN = 1/N_DOTS) differs by 2 dots.
+N_DOTS = 3222
 DOT_ALPHA = 255  # 0–255 (lower = more transparent)
 
 # Fixation cross
@@ -468,8 +472,9 @@ VIEW_DISTANCE_CM = VIEW_DISTANCE_CM_DEFAULT
 # sample dish (a circle, IAREA ELLIPSE), TIMER = the countdown at its widest,
 # PROGRESS = progress bar + "Samples left" label, RESP_D / RESP_J = the left
 # (D) and right (J) response-label columns. Each is padded by AOI_PAD_DEG, or
-# by just under half the gap to its nearest neighbour where that is smaller
-# (other screen geometries), so the padded AOIs never overlap. Padded boxes
+# where that is smaller (other screen geometries) by the largest pad that keeps
+# it at least AOI_MIN_SEPARATION_PX from each neighbour padded alike (exact
+# shapes), so the padded AOIs never overlap. Padded boxes
 # may run past the screen edge (TIMER, PROGRESS, RESP_D, RESP_J); they are
 # logged unclipped.
 AOI_PAD_DEG = 1.0
@@ -1776,7 +1781,7 @@ def dish_center():
 # Brightness disc and stimulus luminance (pupil-ready display)
 # -----------------------------
 #
-# A trial frame's dish (3600 black and white dots over the mid-grey fill) is
+# A trial frame's dish (N_DOTS black and white dots over the mid-grey fill) is
 # brighter than the plain grey fill: at 50/50 the dish mean is about
 # 0.30 linear luminance vs 0.22 for grey 128. Between samples (fixation,
 # feedback, the drift check) the dish area is therefore drawn as a uniform
@@ -1786,7 +1791,7 @@ def dish_center():
 # drawing, so dot overlap is included.
 #
 # Each trial also logs the luminance of its own sample at onset: V-BLACK
-# samples are darker than V-WHITE ones (about +/-24% of the dish, +/-7% of the
+# samples are darker than V-WHITE ones (about +/-24% of the dish, +/-6% of the
 # whole screen, at the largest delta 0.25; about +/-1% of the screen at a
 # typical calibrated delta of 0.03). Analyses of pupil size should control for
 # stim_mean_lum / screen_lum_diff_pct.
@@ -2651,20 +2656,47 @@ def aoi_gap(name_a, a, name_b, b):
     return math.hypot(dx, dy)
 
 
+def _inflate(rect, p):
+    return (rect[0] - p, rect[1] - p, rect[2] + 2 * p, rect[3] + 2 * p)
+
+
+def pair_pad_limit(name_a, a, name_b, b, nominal, min_sep=None):
+    """Largest equal pad p <= nominal that keeps regions a and b, both padded by p, at least
+    ``min_sep`` px apart (exact shapes: padded rectangles keep square corners, a padded circle
+    stays a circle). Where the nearest features are an edge and a point this is
+    (gap - min_sep) / 2; near a rectangle corner the padded gap shrinks faster than 2p, so less."""
+    min_sep = AOI_MIN_SEPARATION_PX if min_sep is None else min_sep
+
+    def gap_at(p):
+        return aoi_gap(name_a, _inflate(a, p), name_b, _inflate(b, p))
+
+    if gap_at(nominal) >= min_sep:
+        return nominal
+    if gap_at(0.0) < min_sep:
+        raise ValueError(f"AOIs {name_a} and {name_b} are closer than {min_sep} px")
+    lo, hi = 0.0, nominal
+    for _ in range(60):                         # bisection: gap_at decreases with p
+        mid = (lo + hi) / 2.0
+        if gap_at(mid) >= min_sep:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
 def compute_aoi_layout(fonts):
     """
     Padded AOIs {name: (x, y, w, h, pad)}: each region padded by AOI_PAD_DEG,
-    or by (gap - AOI_MIN_SEPARATION_PX) / 2 to its nearest neighbour when that
-    is smaller, so padded AOIs stay at least AOI_MIN_SEPARATION_PX apart.
+    or, where that is smaller, by the largest pad that keeps it and each
+    neighbour (padded alike) at least AOI_MIN_SEPARATION_PX apart
+    (pair_pad_limit), so padded AOIs never overlap.
     """
     nominal = AOI_PAD_DEG * current_px_per_deg()
     raw = aoi_regions_unpadded(fonts)
     out = {}
     for name in AOI_NAMES:
-        gaps = [aoi_gap(name, raw[name], other, raw[other]) for other in AOI_NAMES if other != name]
-        pad = min([nominal] + [(g - AOI_MIN_SEPARATION_PX) / 2.0 for g in gaps])
-        if pad < 0:
-            raise ValueError(f"AOI {name} is closer than {AOI_MIN_SEPARATION_PX} px to another AOI")
+        pad = min([nominal] + [pair_pad_limit(name, raw[name], other, raw[other], nominal)
+                               for other in AOI_NAMES if other != name])
         x, y, w, h = raw[name]
         out[name] = (x - pad, y - pad, w + 2 * pad, h + 2 * pad, pad)
     return out

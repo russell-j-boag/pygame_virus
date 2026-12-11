@@ -16,11 +16,12 @@ minimum spacing between regions.
 
 - Measure the visible image area, not the outer bezel.
 - Measure the viewing distance with the chin rest in its data-collection position.
-- The layout is set for the placeholders (53 cm at 60 cm, 1920×1080): there every region keeps
-  the full 1° padding (aid banner to dish 2.1°; each response label's padded box 2.2° from
-  the dish). A smaller screen or a longer distance (more pixels per degree) shrinks the
-  aid-banner and dish padding first, never below what keeps the regions apart: e.g. 53 cm at
-  70 cm gives them 0.89°, 47.6 cm at 80 cm 0.70°. The validator prints the pads.
+- The layout is set for the placeholders (53 cm at 60 cm): at 1920×1080 and 1280×720 every
+  region keeps the full 1° padding (aid banner to dish 2.1°; each response label 2.5° from the
+  dish at 1920×1080). A smaller screen or a longer distance (more pixels per degree) shrinks
+  the aid-banner, dish and label padding, never below what keeps the regions apart: e.g. 53 cm
+  at 70 cm gives the aid banner and dish 0.89° and the labels 0.92°, 47.6 cm at 80 cm 0.70° and
+  0.72°. The validator prints the pads.
 
 ## EyeLink set-up
 

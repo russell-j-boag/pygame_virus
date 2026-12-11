@@ -50,14 +50,14 @@ DISH_RING = BLACK     # outer ring
 DISH_EDGE = BLACK     # thin edge
 
 # Base geometry
-DISH_RADIUS_BASE = 260
+DISH_RADIUS_BASE = 246              # = virus_task.DISH_RADIUS_BASE
 # Same layout as virus_task.py (tests/test_eye_tracking_display.py checks they match):
-DISH_CENTER_DY_BASE = 34            # = virus_task.DISH_CENTER_DY_BASE
+DISH_CENTER_DY_BASE = 20            # = virus_task.DISH_CENTER_DY_BASE
 RESP_LABEL_BOTTOM_MARGIN_BASE = 8   # = virus_task.RESP_LABEL_BOTTOM_MARGIN_BASE
 RESP_LABEL_LINE_GAP_BASE = 3        # = virus_task.RESP_LABEL_LINE_GAP_BASE
-RESP_LABEL_INNER_X_BASE = 224       # = virus_task.RESP_LABEL_INNER_X_BASE
+RESP_LABEL_INNER_X_BASE = 120       # = virus_task.RESP_LABEL_INNER_X_BASE
 DOT_RADIUS_BASE  = 3
-N_DOTS = 3600
+N_DOTS = 3222                       # = virus_task.N_DOTS
 DOT_ALPHA = 255 
 EXAMPLE_DOTS_CACHE = None
 

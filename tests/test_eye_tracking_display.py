@@ -362,7 +362,7 @@ class InstructionSlideTests(unittest.TestCase):
 
     def test_slide_trial_frame_matches_the_task_layout(self):
         for name in ("DISH_CENTER_DY_BASE", "RESP_LABEL_BOTTOM_MARGIN_BASE", "RESP_LABEL_LINE_GAP_BASE",
-                     "RESP_LABEL_INNER_X_BASE", "DISH_RADIUS_BASE"):
+                     "RESP_LABEL_INNER_X_BASE", "DISH_RADIUS_BASE", "N_DOTS"):
             self.assertEqual(getattr(instructions, name), getattr(task, name), name)
         pygame.init()
         for w, h in ((1280, 720), (1920, 1080)):

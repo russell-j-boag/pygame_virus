@@ -271,23 +271,41 @@ class AOITests(unittest.TestCase):
                     self.assertAlmostEqual(lay["RESP_D"][4], lay["RESP_J"][4])
 
     def test_placeholder_geometry_gives_every_aoi_the_full_degree(self):
-        """53 cm / 60 cm at 1920x1080: aid banner and dish > 2 deg + 1 px apart, and each response
-        label's padded box > 2 deg from the dish circle (padded RESP and STIM > 1 deg apart)."""
-        _, fonts = setup_display(1920, 1080, task.SCREEN_WIDTH_CM_DEFAULT, task.VIEW_DISTANCE_CM_DEFAULT)
-        lay, raw, ppd = task.AOI_LAYOUT, task.aoi_regions_unpadded(fonts), task.current_px_per_deg()
-        for name in task.AOI_NAMES:
-            self.assertAlmostEqual(lay[name][4], task.AOI_PAD_DEG * ppd, msg=name)
-        self.assertGreater(task.aoi_gap("AID", raw["AID"], "STIM", raw["STIM"]), 2 * ppd + 1)
-        for name in ("RESP_D", "RESP_J"):
-            self.assertGreater(task.aoi_gap("STIM", raw["STIM"], name, lay[name][:4]), 2 * ppd, name)
-        # Labels: D's column left of the dish centre, J's right, at the bottom, under the dish.
-        cx, cy = task.dish_center()
-        d, j = raw["RESP_D"], raw["RESP_J"]
-        self.assertLess(d[0] + d[2], cx)
-        self.assertGreater(j[0], cx)
-        self.assertEqual(cx - (d[0] + d[2]), j[0] - cx)
-        self.assertGreater(d[1], cy + raw["STIM"][3] / 2)
-        self.assertLessEqual(d[1] + d[3], 1080 - 8)
+        """53 cm / 60 cm at 1920x1080 and 1280x720: every AOI keeps the full 1 deg pad; the aid banner and
+        each response label are > 2 deg + 1 px from the dish, and the padded AOIs stay >= 1 px apart."""
+        for w, h in ((1920, 1080), (1280, 720)):
+            with self.subTest(res=(w, h)):
+                _, fonts = setup_display(w, h, task.SCREEN_WIDTH_CM_DEFAULT, task.VIEW_DISTANCE_CM_DEFAULT)
+                lay, raw, ppd = task.AOI_LAYOUT, task.aoi_regions_unpadded(fonts), task.current_px_per_deg()
+                for name in task.AOI_NAMES:
+                    self.assertAlmostEqual(lay[name][4], task.AOI_PAD_DEG * ppd, msg=name)
+                for name in ("AID", "RESP_D", "RESP_J"):
+                    self.assertGreater(task.aoi_gap("STIM", raw["STIM"], name, raw[name]), 2 * ppd + 1, name)
+                self.assertTrue(task.aois_separated(lay, min_gap=task.AOI_MIN_SEPARATION_PX))
+                # The dish keeps its original position; labels: D's column left, J's right, under the dish.
+                cx, cy = task.dish_center()
+                self.assertEqual((cx, cy), (w // 2, h // 2 + task.S(20)))
+                d, j = raw["RESP_D"], raw["RESP_J"]
+                self.assertLess(d[0] + d[2], cx)
+                self.assertGreater(j[0], cx)
+                self.assertEqual(cx - (d[0] + d[2]), j[0] - cx)
+                self.assertGreater(d[1], cy + raw["STIM"][3] / 2)
+                self.assertLessEqual(d[1] + d[3], h - task.S(task.RESP_LABEL_BOTTOM_MARGIN_BASE))
+
+    def test_pair_pad_limit_uses_exact_shapes(self):
+        """Edge-nearest pairs: (gap - 1) / 2. Corner-nearest: less, because a padded rectangle keeps square
+        corners; at the limit the padded shapes are exactly 1 px apart."""
+        circle = (0.0, 0.0, 200.0, 200.0)                       # centre (100, 100), radius 100
+        below = (50.0, 260.0, 100.0, 40.0)                      # straight below: edge-nearest, gap 60
+        self.assertAlmostEqual(task.pair_pad_limit("STIM", circle, "RESP_D", below, 50.0), 29.5, places=6)
+        corner = (150.0, 230.0, 100.0, 40.0)                    # below and to the right: corner-nearest
+        gap = task.aoi_gap("STIM", circle, "RESP_D", corner)
+        p = task.pair_pad_limit("STIM", circle, "RESP_D", corner, 50.0)
+        self.assertLess(p, (gap - 1) / 2 - 1)
+        padded = task.aoi_gap("STIM", (-p, -p, 200 + 2 * p, 200 + 2 * p), "RESP_D",
+                              (150 - p, 230 - p, 100 + 2 * p, 40 + 2 * p))
+        self.assertAlmostEqual(padded, 1.0, places=6)
+        self.assertEqual(task.pair_pad_limit("STIM", circle, "RESP_D", corner, 5.0), 5.0)   # far enough: nominal
 
     def test_calibration_targets_reach_aoi_centres_inside_the_edge_margin(self):
         """Target rows reach every AOI centre, stay >= 1 deg inside the screen edge, and are the smallest such area."""

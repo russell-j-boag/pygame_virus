@@ -2,7 +2,7 @@
 
 Virus detection task (random-dot classification, after Bartlett & McCarley) in
 Pygame, with **EyeLink eye tracking** throughout. Participants judge whether a
-sample of 3600 moving black and white dots has more BLACK (V-BLACK, one key) or
+sample of 3222 moving black and white dots has more BLACK (V-BLACK, one key) or
 more WHITE (V-WHITE, the other key), alone or with an automated decision aid of
 95% or 65% accuracy: the original `pygame_virus` manual / 95% aid / 65% aid
 design, in shorter blocks. It runs in parallel with the ATC eye-tracking task
@@ -29,6 +29,12 @@ of effort, and every trial records how bright its sample actually was.
 - **Exact-count schedules** (`build_block_schedule`): half V-BLACK and half
   V-WHITE samples per block; aid errors exact within each sample class
   (AUTOMATION1 5 + 5 wrong, AUTOMATION2 35 + 35), then shuffled.
+- The dish keeps its original position but is about 5% smaller (radius 246
+  base px instead of 260) so every gaze region gets the full 1° padding (see
+  below); the dot count is scaled with its area to keep the original density
+  (3600 × (246/260)² = 3222.6, rounded to the nearest even number, 3222, so a
+  50/50 sample exists and the hardest sample, `DELTA_MIN` = 1/3222, differs by
+  two dots).
 - The original 10 s response deadline and block instructions; the aid shows
   its label only (transparency fixed at "none"), at sample onset.
 - Post-block sliders after every block (own accuracy; also the aid's accuracy
@@ -88,12 +94,13 @@ of effort, and every trial records how bright its sample actually was.
   (progress bar + "Samples left"), and `RESP_D` / `RESP_J` (the response-label
   columns: D's on the left, J's on the right, at the bottom of the screen under
   the dish). Each is padded by 1° of visual angle (px/deg from
-  `--screen-width-cm` / `--view-distance-cm` and the window width), or by just
-  under half the gap to its nearest neighbour where that is smaller, so the
-  padded AOIs never overlap. The layout is set for the placeholder geometry
-  (53 cm wide at 60 cm, 1920×1080): the dish sits 2.1° below the aid banner and
-  each label's padded box is 2.2° from the dish, so every AOI keeps the full
-  1°. Padded boxes at the screen edge run past it (logged unclipped). Every
+  `--screen-width-cm` / `--view-distance-cm` and the window width), or, where
+  that is smaller, by the largest pad that keeps it at least 1 px from each
+  neighbour padded alike (exact shapes: a padded rectangle keeps square corners),
+  so the padded AOIs never overlap. The layout is set for the placeholder
+  geometry (53 cm wide at 60 cm): at 1920×1080 the dish is 2.1° below the aid
+  banner and each label 2.5° from the dish (2.06° and 2.4° at 1280×720), so
+  every AOI keeps the full 1°. Padded boxes at the screen edge run past it (logged unclipped). Every
   trial row logs the padded boxes and pads (`aoi_<name>_{x,y,w,h,pad}`);
   `--show-aois` outlines them (development only).
 
