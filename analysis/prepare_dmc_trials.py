@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Freeze collated virus eye-tracking trials as a DMC2 input snapshot.
+
+Mirrors aid_reliance_2026_awrl_lba/scripts/prepare_virus_atc.py (virus branch)
+and the ATC eye-tracking task's analysis/prepare_dmc_trials.py, with 200-trial
+blocks: source files are read-only, rows are asserted against the task
+contract, and the snapshot is written atomically to <out>/<snapshot_id>/ with
+trials.csv, participants.csv, observation_audit.csv and manifest.json (sha256 of
+inputs and outputs, row counts, strength scaling).
+
+Modelled trials are MANUAL, AUTOMATION1 and AUTOMATION2 (CALIBRATION is
+excluded). Coding, as prepare_virus_atc.py:
+  subjects       virus_%03d (source participant id); trials 1..N per subject (presented order)
+  task_block     1-3 (position of the block); block_trial 1..200
+  phase          manual / high (aid_accuracy_setting .95) / low (.65)
+  reliability    .95 / .65, NA on MANUAL; reliability_x +.5 / -.5, 0 on MANUAL
+  S / R / Aid    BLACK / WHITE (R empty on timeout; Aid NONE on MANUAL)
+  rt             seconds; Inf on timeout (right-censored at the 10 s deadline); raw_rt is rt_s
+  observe        timeout OR rt >= 0.2 (exactly 0.2 kept)
+  strength       z-scored |n_vblack / (n_vblack + n_vwhite) - .5| over all modelled trials
+                 (strength_raw keeps the black-proportion offset)
+  time           (t - 1) / (N - 1); learn NA
+  objective_aid_correct  NA on MANUAL; aid_error 0
+plus the eye-tracking keys (et_trialid, edf_file) so gaze measures can be joined,
+and stim_lum_diff_pct (the sample's luminance vs the 50/50 reference) for pupil analyses.
+A session resumed over several launches (--block) is one subject; its launches
+are listed in run_timestamps.
+
+Usage:
+  python analysis/prepare_dmc_trials.py --data data [--out analysis_outputs/dmc] [--include-pilot]
+The snapshot directory is printed on the last line.
+"""
+import argparse
+import csv
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import statistics
+import sys
+import tempfile
+import traceback
+from collections import Counter, defaultdict
+
+ROOT = Path(__file__).resolve().parents[1]
+DESIGN = json.loads((ROOT / "analysis" / "design_constants.json").read_text())
+DEADLINE_S = float(DESIGN["deadline_s"])
+RT_MIN_S = 0.2
+RESPONSES = tuple(DESIGN["responses"])
+
+
+def sha(p):
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def read(p):
+    with Path(p).open(newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def write(p, rows, fieldnames=None):
+    with Path(p).open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fieldnames or list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+
+def blank(x):
+    return x is None or x in ("", "NA")
+
+
+def strength(r):
+    nb, nw = int(r["n_vblack"]), int(r["n_vwhite"])
+    return abs(nb / (nb + nw) - .5)
+
+
+def prepare(data_dir, output, include_pilot=False):
+    source = Path(data_dir) / "data_virus_all.csv"
+    identity = {"data_virus_all.csv": sha(source), "preprocessor": sha(__file__),
+                "design_constants.json": sha(ROOT / "analysis" / "design_constants.json")}
+    raw = read(source)
+    assert raw, "no collated trials"
+    pilots = {r["pilot"] for r in raw}
+    if not include_pilot:
+        assert pilots == {"0"}, "pilot rows present; pass --include-pilot to prepare a pilot snapshot"
+    assert pilots in ({"0"}, {"1"}), "mixed pilot and real sessions"
+    size = "pilot" if pilots == {"1"} else "full"
+    n_block = DESIGN["n_trials"][size]
+    main_blocks = DESIGN["main_blocks"]
+    acc_by_block = DESIGN["aid_accuracy_by_block"]
+    manual_block = DESIGN["manual_block"]
+    experimental = [r for r in raw if r["block"] != DESIGN["calibration_block"]]
+    assert {r["block"] for r in experimental} <= set(main_blocks)
+
+    values = [strength(r) for r in experimental]
+    assert len(values) >= 2 and all(math.isfinite(x) for x in values)
+    mean, sd = statistics.mean(values), statistics.stdev(values)
+    assert sd > 0
+    scaling = dict(mean=mean, sd=sd, raw_bounds=[min(values), max(values)],
+                   z_bounds=[(min(values) - mean) / sd, (max(values) - mean) / sd],
+                   units="black_proportion_offset", n=len(values))
+
+    groups = defaultdict(list)
+    for r in experimental:
+        groups[r["participant_id"]].append(r)
+    rows, ledger = [], []
+    for pid, rr in sorted(groups.items(), key=lambda x: int(x[0])):
+        rr.sort(key=lambda r: int(r["global_trial"]))
+        subject = f"virus_{int(pid):03d}"
+        order = list(dict.fromkeys(r["block"] for r in rr))
+        assert sorted(order) == sorted(main_blocks), f"participant {pid}: main blocks {order}"
+        assert "|".join(order) == rr[0]["block_order"], f"participant {pid}: block order differs from allocation"
+        for b in order:
+            assert len({r["run_timestamp"] for r in rr if r["block"] == b}) == 1, f"participant {pid} {b}: launches"
+        n_sub = len(rr)
+        position = {b: i + 1 for i, b in enumerate(order)}
+        seen = Counter()
+        for t, r in enumerate(rr, 1):
+            block = r["block"]
+            seen[block] += 1
+            bt = seen[block]
+            assert int(r["trial"]) == bt, f"participant {pid} {block}: trial not contiguous"
+            aided = block != manual_block
+            rel = float(r["aid_accuracy_setting"]) if aided else None
+            assert not aided or rel == float(acc_by_block[block]), f"participant {pid} {block}: reliability {rel}"
+            assert rel in (None, .95, .65)
+            phase = ("high" if rel == .95 else "low") if aided else "manual"
+            stimulus = r["stimulus"].upper()
+            assert stimulus in RESPONSES
+            assert (int(r["n_vblack"]) > int(r["n_vwhite"])) == (stimulus == "BLACK")
+            assert float(r["trial_deadline_s"]) == DEADLINE_S
+            timeout = r["response"].upper() == "TIMEOUT"
+            rt = math.nan if blank(r["rt_s"]) else float(r["rt_s"])
+            response = "" if timeout else r["response"].upper()
+            if timeout:
+                assert r["feedback"] == "TOO SLOW" and blank(r["rt_s"]) and r["correct"] == "FALSE"
+            else:
+                assert response in RESPONSES and math.isfinite(rt) and 0 <= rt < DEADLINE_S
+                assert r["feedback"] == ("CORRECT" if response == stimulus else "INCORRECT")
+                assert r["correct"] == ("TRUE" if response == stimulus else "FALSE")
+            if aided:
+                aid = r["aid_label"].upper()
+                assert aid in RESPONSES and (r["aid_correct"] == "TRUE") == (aid == stimulus)
+            else:
+                assert blank(r.get("aid_label")) and blank(r.get("aid_correct"))
+                aid = "NONE"
+            observe = timeout or rt >= RT_MIN_S
+            physical = strength(r)
+            rows.append(dict(
+                subjects=subject, source_participant_id=pid, run_timestamp=r["run_timestamp"], task="virus",
+                trials=t, task_block=position[block], block_trial=bt, block=block, phase=phase,
+                reliability=rel if aided else "NA", reliability_x=(.5 if rel == .95 else -.5) if aided else 0,
+                S=stimulus, Aid=aid, R=response, rt="Inf" if timeout else rt, raw_rt=r["rt_s"],
+                source_stimulus=r["stimulus"], source_response=r["response"], source_aid=r["aid_label"],
+                key_response1=r["key_black"], key_response2=r["key_white"],
+                deadline=DEADLINE_S, timeout=int(timeout), observe=int(observe),
+                mask_reason="" if observe else ("nonpositive_rt" if rt <= 0 else "anticipatory_rt"),
+                strength_raw=physical, strength=(physical - mean) / sd,
+                time=(t - 1) / (n_sub - 1) if n_sub > 1 else 0.0, learn="NA",
+                feedback_available=int(not timeout),
+                objective_aid_correct=int(aid == stimulus) if aided else "NA",
+                personal_error=int(not timeout and response != stimulus), aid_error=0,
+                stimulus_onset_s=r["stimulus_onset_s"], rt_timing_version=r["rt_timing_version"],
+                display_sync=r["display_sync"], stim_lum_diff_pct=r["stim_lum_diff_pct"],
+                et_mode=r["et_mode"], et_trialid=r["et_trialid"], edf_file=r["edf_file"],
+            ))
+        for b in order:
+            assert seen[b] == n_block[b], f"participant {pid} {b}: {seen[b]} of {n_block[b]} trials"
+        sub_rows = rows[-n_sub:]
+        phases = ["manual" if b == manual_block else ("high" if float(acc_by_block[b]) == .95 else "low")
+                  for b in order]
+        assert set(phases) == {"manual", "high", "low"}
+        ledger.append(dict(subjects=subject, task="virus", source_participant_id=pid,
+                           run_timestamps=";".join(dict.fromkeys(r["run_timestamp"] for r in rr)), included=True,
+                           block_order="|".join(phases), source_block_order="|".join(order),
+                           counterbalance_row=rr[0]["counterbalance_row"], key_black=rr[0]["key_black"],
+                           trials=n_sub, timeouts=sum(r["timeout"] for r in sub_rows),
+                           masked_observations=sum(not r["observe"] for r in sub_rows)))
+    per = sum(n_block[b] for b in main_blocks)
+    assert all(l["trials"] == per for l in ledger) and len(rows) == per * len(ledger)
+    n_timeouts = sum(r["timeout"] for r in rows)
+    n_masked = sum(not r["observe"] for r in rows)
+    assert sha(source) == identity["data_virus_all.csv"], "source changed while reading"
+    sid = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:20]
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    dest = output / sid
+    manifest = dict(
+        schema_version=1, snapshot_id=sid, study="eye_tracking_virus", identity=identity,
+        source_files={"data_virus_all.csv": str(source.resolve())}, session_size=size,
+        pilot_included=size == "pilot", participants=len(ledger), trials=len(rows), timeouts=n_timeouts,
+        masked_observations=n_masked, scaling={"virus": scaling},
+        modelled_blocks=main_blocks, excluded_blocks=[DESIGN["calibration_block"]],
+        response_labels={"BLACK": "BLACK", "WHITE": "WHITE"},
+        reliability_coding={"high": 0.95, "low": 0.65, "reliability_x": {"high": 0.5, "low": -0.5, "manual": 0}},
+        observation_policy=dict(deadline_s=DEADLINE_S, rt_min_s=RT_MIN_S, slow_tail_censoring=False,
+                                advice_learning=False, timeouts="right_censored_rt_inf",
+                                calibration_in_likelihood=False),
+    )
+    if dest.exists():
+        old = json.loads((dest / "manifest.json").read_text())
+        assert old["identity"] == identity
+        assert all(sha(dest / f) == h for f, h in old["files"].items())
+    else:
+        with tempfile.TemporaryDirectory(dir=output, prefix=".virus-") as tmp:
+            p = Path(tmp) / "snapshot"
+            p.mkdir()
+            write(p / "trials.csv", rows)
+            write(p / "participants.csv", ledger)
+            audit = [r for r in rows if r["timeout"] or not r["observe"]]
+            write(p / "observation_audit.csv", audit, fieldnames=list(rows[0]))
+            manifest["files"] = {f.name: sha(f) for f in p.iterdir()}
+            (p / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+            os.rename(p, dest)
+    return dest, manifest
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", type=Path, default=ROOT / "data", help="collate_data.R output directory")
+    ap.add_argument("--out", type=Path, default=ROOT / "analysis_outputs" / "dmc")
+    ap.add_argument("--include-pilot", action="store_true")
+    a = ap.parse_args(argv)
+    try:
+        dest, manifest = prepare(a.data, a.out, include_pilot=a.include_pilot)
+    except AssertionError as exc:
+        frame = traceback.extract_tb(exc.__traceback__)[-1]
+        print(f"[DMC PREP FAIL] line {frame.lineno}: {frame.line} {exc}", file=sys.stderr)
+        return 1
+    print(f"[DMC PREP PASS] {manifest['participants']} participant(s), {manifest['trials']} modelled trials, "
+          f"{manifest['timeouts']} timeouts, {manifest['masked_observations']} masked (rt < 0.2 s)")
+    print(dest)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

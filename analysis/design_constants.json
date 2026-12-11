@@ -1,0 +1,112 @@
+{
+  "aid_accuracy_by_block": {
+    "AUTOMATION1": 0.95,
+    "AUTOMATION2": 0.65
+  },
+  "aid_onset_ms": 0,
+  "aid_transparency": "none",
+  "aoi_min_separation_px": 1.0,
+  "aoi_names": [
+    "AID",
+    "STIM",
+    "TIMER",
+    "PROGRESS"
+  ],
+  "aoi_pad_deg": 1.0,
+  "aoi_shapes": {
+    "AID": "RECTANGLE",
+    "PROGRESS": "RECTANGLE",
+    "STIM": "ELLIPSE",
+    "TIMER": "RECTANGLE"
+  },
+  "calibration_block": "CALIBRATION",
+  "cycle_n": 12,
+  "deadline_s": 10.0,
+  "edf_transfer_ok": {
+    "dummy": "dummy_no_file",
+    "eyelink": "ok",
+    "simulated": "simulated_asc"
+  },
+  "eyetracker_modes": [
+    "eyelink",
+    "dummy",
+    "simulated",
+    "none"
+  ],
+  "main_blocks": [
+    "MANUAL",
+    "AUTOMATION1",
+    "AUTOMATION2"
+  ],
+  "manual_block": "MANUAL",
+  "masked_banner_blocks": [
+    "MANUAL"
+  ],
+  "n_dots": 3600,
+  "n_trials": {
+    "full": {
+      "AUTOMATION1": 200,
+      "AUTOMATION2": 200,
+      "CALIBRATION": 300,
+      "MANUAL": 200
+    },
+    "pilot": {
+      "AUTOMATION1": 20,
+      "AUTOMATION2": 20,
+      "CALIBRATION": 40,
+      "MANUAL": 20
+    }
+  },
+  "questionnaire": {
+    "blocks": [
+      "AUTOMATION1",
+      "AUTOMATION2"
+    ],
+    "n_items": 6,
+    "scale_max": 5,
+    "scale_min": 1
+  },
+  "responses": [
+    "BLACK",
+    "WHITE"
+  ],
+  "session_blocks": [
+    "CALIBRATION",
+    "MANUAL",
+    "AUTOMATION1",
+    "AUTOMATION2"
+  ],
+  "slider_keys_by_block": {
+    "AUTOMATION1": [
+      "perc_auto_correct",
+      "perc_self_correct"
+    ],
+    "AUTOMATION2": [
+      "perc_auto_correct",
+      "perc_self_correct"
+    ],
+    "CALIBRATION": [
+      "perc_self_correct"
+    ],
+    "MANUAL": [
+      "perc_self_correct"
+    ]
+  },
+  "source": "python/virus_task.py",
+  "staircase": {
+    "delta_init": 0.2,
+    "delta_max": 0.25,
+    "delta_min": 0.0002777777777777778,
+    "delta_step_down": 0.01,
+    "delta_step_down_min": 0.001,
+    "full": {
+      "burnin_trials": 50,
+      "summary_last_n": 150
+    },
+    "pilot": {
+      "burnin_trials": 10,
+      "summary_last_n": 20
+    },
+    "target_acc": 0.8
+  }
+}
