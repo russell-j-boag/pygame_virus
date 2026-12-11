@@ -39,12 +39,15 @@ minimum spacing between regions.
 - Instruction slide 2 says the camera is "below the display". That is right for the desktop
   mount; change the wording if a station uses the tower mount.
 - Validation recommendation (logged, not enforced): average error < 0.5°, maximum < 1.0°.
-- **Calibration area:** the task widens the target area vertically so the target rows bracket
-  every gaze region, from the aid banner at the top to the response labels at the bottom:
-  `calibration_area_proportion` and `validation_area_proportion` = 0.88 × 0.98 on a 16:9
-  screen (EyeLink default 0.88 × 0.83), so the top and bottom rows sit about 11 px from the
-  screen edges at 1920×1080. **Check on each mount that the tracker holds the pupil and the
-  corneal reflection at the bottom-edge targets** (and the top ones): look at the camera image
+- **Calibration area:** the task widens the target area vertically so the target rows reach the
+  centre of every gaze region, from the aid banner at the top to the response labels at the
+  bottom, but keeps the rows at least 1° inside the screen edge (targets at the very edge are
+  where a desktop mount loses the eye): `calibration_area_proportion` and
+  `validation_area_proportion` = 0.88 × 0.92 at 1920×1080 with the 53 cm / 60 cm placeholders
+  (EyeLink default 0.88 × 0.83), so the top and bottom rows sit about 43 px (1.1°) from the
+  screen edges, and the top of the aid banner and the bottom of the response labels are within
+  about 0.8° of a target row. **Check on each mount that the tracker holds the pupil and the
+  corneal reflection at the bottom-row targets** (and the top ones): look at the camera image
   and the validation result for those points. If it cannot, tell the developer before data
   collection; the area is logged per block in `_EYETRACKING.csv`.
 

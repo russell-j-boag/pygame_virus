@@ -62,9 +62,9 @@ of effort, and every trial records how bright its sample actually was.
   reached), `dummy` (pylink's dummy mode), `simulated` (no pylink; Mac pilots and
   tests; writes a synthetic `.asc` per block) or `none`.
 - Each launch: connect, camera set-up + calibration (HV9) + validation before
-  its first block (target area widened vertically so the target rows bracket
-  every AOI: `calibration_area_proportion` / `validation_area_proportion`
-  0.88 × 0.98 at 16:9, logged per block), then before each later block an experimenter screen
+  its first block (target area widened vertically so the target rows reach the centre
+  of every AOI while staying at least 1° inside the screen edge: `calibration_area_proportion` / `validation_area_proportion`
+  0.88 × 0.92 at 1920×1080, 53 cm / 60 cm, logged per block), then before each later block an experimenter screen
   (C = recalibrate, Enter = continue) and a drift check at the dish centre.
   Calibration graphics are drawn on the task grey with the brightness disc.
   One EDF per block (Host PC name: block letter + launch time in base 36),

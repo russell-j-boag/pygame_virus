@@ -188,7 +188,7 @@ class PilotChainTests(unittest.TestCase):
                                (aid_schedule, "aid-correct count == round(n x accuracy)"),
                                (luminance, "stim_lum_diff_pct == 100 x (stim_mean_lum / lum_ref_5050 - 1)"),
                                (label_on_dish, "padded STIM and RESP_D never overlap"),
-                               (default_calibration_area, "calibration target rows bracket every AOI vertically")):
+                               (default_calibration_area, "calibration target rows reach every AOI centre, at least 1 deg inside the screen edge")):
             name = "data_virus_tracker_blocks.csv" if mutate is default_calibration_area else "data_virus_all.csv"
             run = self.validate(self.corrupted(mutate, name), "--allow-dummy-display", "--expect-pilot")
             self.assertEqual(run.returncode, 1, mutate.__name__)

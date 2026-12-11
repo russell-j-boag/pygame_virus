@@ -538,29 +538,32 @@ pads <- d %>% group_by(screen = paste0(screen_width_px, "x", screen_height_px), 
             .groups = "drop")
 info("AOI pads in deg (below 1 deg only where two AOIs are < 2 deg + 1 px apart):")
 print(as.data.frame(pads), row.names = FALSE)
-# EyeLink calibration / validation targets bracket every AOI's content vertically
+# EyeLink calibration / validation targets: the smallest area (to 0.01) whose rows reach every AOI's centre,
+# capped (rounding down) so the rows stay CALIBRATION_EDGE_MARGIN_DEG (1 deg) inside the screen edge, and never
+# below the EyeLink default 0.83 (virus_task.calibration_area_proportion)
 if (exists("tb") && nrow(tb) && "calibration_area_proportion" %in% names(tb)) {
-  content <- d %>% mutate(top = Reduce(pmin, lapply(raw, function(a) a$y)),
-                          bottom = Reduce(pmax, lapply(raw, function(a) a$y + a$h))) %>%
+  content <- d %>% mutate(reach = Reduce(pmax, lapply(raw, function(a) abs(a$y + a$h / 2 - screen_height_px / 2)))) %>%
     group_by(participant_id, run_timestamp) %>%
-    summarise(height = first(screen_height_px), top = min(top), bottom = max(bottom), .groups = "drop")
+    summarise(height = first(screen_height_px), ppd = first(px_per_deg), reach = max(reach), .groups = "drop")
   cal <- tb %>% filter(et_mode != "none") %>%
     distinct(participant_id, run_timestamp, calibration_area_proportion, validation_area_proportion) %>%
     inner_join(content, by = c("participant_id", "run_timestamp")) %>%
-    mutate(y_prop = num(sub("^\\S+\\s+", "", calibration_area_proportion)),
-           target_top = height / 2 * (1 - y_prop), target_bottom = height / 2 * (1 + y_prop))
+    mutate(y_prop = num(sub("^\\S+\\s+", "", calibration_area_proportion)), half = height / 2,
+           need = ceiling(round(reach / half * 100, 6)) / 100,
+           cap = floor(round((half - 1.0 * ppd) / half * 100, 6)) / 100,
+           expected = pmax(0.83, pmin(need, cap)),
+           target_top = half * (1 - y_prop), target_bottom = half * (1 + y_prop))
   if (nrow(cal)) {
     check(all(cal$calibration_area_proportion == cal$validation_area_proportion),
           "validation area == calibration area")
-    check(all(cal$target_top <= cal$top + 1e-6 & cal$target_bottom >= cal$bottom - 1e-6),
-          "calibration target rows bracket every AOI vertically",
-          sprintf("p%d %s: targets y %.1f-%.1f, AOIs %.1f-%.1f", cal$participant_id, cal$run_timestamp,
-                  cal$target_top, cal$target_bottom, cal$top, cal$bottom)[!(cal$target_top <= cal$top + 1e-6 &
-                                                                            cal$target_bottom >= cal$bottom - 1e-6)])
-    info("calibration / validation area (x y): %s; target rows at y %s; AOI content y %s",
+    ok <- abs(cal$y_prop - cal$expected) < 1e-9
+    check(all(ok), "calibration target rows reach every AOI centre, at least 1 deg inside the screen edge",
+          sprintf("p%d %s: area y %.2f, expected %.2f", cal$participant_id, cal$run_timestamp,
+                  cal$y_prop, cal$expected)[!ok])
+    info("calibration / validation area (x y): %s; target rows at y %s (%s deg inside the edge)",
          paste(unique(cal$calibration_area_proportion), collapse = ", "),
          paste(unique(sprintf("%.1f-%.1f", cal$target_top, cal$target_bottom)), collapse = ", "),
-         paste(unique(sprintf("%.1f-%.1f", cal$top, cal$bottom)), collapse = ", "))
+         paste(unique(sprintf("%.2f", cal$target_top / cal$ppd)), collapse = ", "))
   }
 }
 

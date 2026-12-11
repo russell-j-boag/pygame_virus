@@ -178,7 +178,7 @@ def setup_commands(width: int, height: int, *, sample_rate: int = SAMPLE_RATE_HZ
     """Tracker configuration sent at connect (the SCALED surface is the pixel space).
 
     calibration_area: (x, y) fraction of the screen spanned by the calibration and
-    validation targets, centred (the task widens y so the targets bracket its AOIs).
+    validation targets, centred (the task widens y so the target rows reach its AOIs, at least 1 deg inside the screen edge).
     """
     return [
         f"screen_pixel_coords = 0 0 {int(width) - 1} {int(height) - 1}",

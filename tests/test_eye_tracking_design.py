@@ -289,22 +289,30 @@ class AOITests(unittest.TestCase):
         self.assertGreater(d[1], cy + raw["STIM"][3] / 2)
         self.assertLessEqual(d[1] + d[3], 1080 - 8)
 
-    def test_calibration_targets_bracket_the_aois(self):
-        for w, h in ((1280, 720), (1920, 1080), (1512, 982), (2560, 1440), (1920, 1200)):
-            with self.subTest(res=(w, h)):
-                _, fonts = setup_display(w, h)
+    def test_calibration_targets_reach_aoi_centres_inside_the_edge_margin(self):
+        """Target rows reach every AOI centre, stay >= 1 deg inside the screen edge, and are the smallest such area."""
+        for w, h, cm, dist in ((1280, 720, 53.0, 60.0), (1920, 1080, 53.0, 60.0), (1512, 982, 53.0, 60.0),
+                               (2560, 1440, 59.8, 60.0), (1920, 1200, 53.0, 60.0), (1920, 1080, 47.6, 80.0)):
+            with self.subTest(res=(w, h), geometry=(cm, dist)):
+                _, fonts = setup_display(w, h, cm, dist)
                 x_prop, y_prop = task.calibration_area_proportion()
                 self.assertEqual(x_prop, 0.88)
-                self.assertLessEqual(y_prop, 1.0)
-                raw = task.aoi_regions_unpadded(fonts)
-                top = min(r[1] for r in raw.values())
-                bottom = max(r[1] + r[3] for r in raw.values())
-                self.assertLessEqual(h / 2 * (1 - y_prop), top + 1e-9)
-                self.assertGreaterEqual(h / 2 * (1 + y_prop), bottom - 1e-9)
+                self.assertGreaterEqual(y_prop, task.CALIBRATION_AREA_Y_DEFAULT)
+                half, margin = h / 2.0, task.CALIBRATION_EDGE_MARGIN_DEG * task.current_px_per_deg()
+                rows = lambda p: (half * (1 - p), half * (1 + p))
+                centres = [y + hh / 2.0 for x, y, ww, hh, pad in task.AOI_LAYOUT.values()]
+                reaches = lambda p: rows(p)[0] <= min(centres) + 1e-9 and rows(p)[1] >= max(centres) - 1e-9
+                inside = lambda p: rows(p)[0] >= margin - 1e-9
+                self.assertTrue(inside(y_prop) or y_prop == task.CALIBRATION_AREA_Y_DEFAULT)
+                # either every centre is reached, or the edge margin stops the area growing
+                self.assertTrue(reaches(y_prop) or not inside(round(y_prop + 0.01, 2)))
                 # the smallest such area (to 0.01)
-                y_less = y_prop - 0.01
-                self.assertTrue(h / 2 * (1 - y_less) > top or h / 2 * (1 + y_less) < bottom)
+                less = round(y_prop - 0.01, 2)
+                self.assertTrue(less < task.CALIBRATION_AREA_Y_DEFAULT or not reaches(less))
                 self.assertEqual(task.et_geometry()["calibration_area_proportion"], (x_prop, y_prop))
+        # at the lab placeholder the rows reach every AOI and sit more than 1 deg inside the edges
+        _, fonts = setup_display(1920, 1080)
+        self.assertEqual(task.calibration_area_proportion(), (0.88, 0.92))
         task.AOI_LAYOUT = None
         self.assertEqual(task.calibration_area_proportion(), (0.88, 0.83))
 

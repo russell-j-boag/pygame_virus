@@ -479,10 +479,14 @@ AOI_SHAPES = {"AID": "RECTANGLE", "STIM": "ELLIPSE", "TIMER": "RECTANGLE", "PROG
               "RESP_D": "RECTANGLE", "RESP_J": "RECTANGLE"}
 # EyeLink calibration / validation target area (fraction of the screen, x y,
 # centred). x keeps the EyeLink default; y is widened at launch so the target
-# rows bracket every AOI's content (aid banner at the top, response labels at
-# the bottom): see calibration_area_proportion().
+# rows reach the centre of every AOI (aid banner at the top, response labels at
+# the bottom), but the rows stay CALIBRATION_EDGE_MARGIN_DEG inside the screen
+# edge: targets at the very edge are where a desktop-mount tracker loses the eye
+# (eyelid at the top, corneal reflection at the bottom), and one bad target
+# degrades the whole calibration. See calibration_area_proportion().
 CALIBRATION_AREA_X = 0.88
 CALIBRATION_AREA_Y_DEFAULT = 0.83
+CALIBRATION_EDGE_MARGIN_DEG = 1.0
 AOI_PARTS = ("x", "y", "w", "h", "pad")      # padded bounding box (px) and the pad used (px)
 DISH_RING_OUTSET = 3                        # draw_petri_dish: the ring reaches DISH_RADIUS + 3
 SHOW_AOIS = False                           # --show-aois (development only): outline the padded AOIs
@@ -2675,17 +2679,21 @@ def aois_separated(layout, min_gap=0.5):
 def calibration_area_proportion(layout=None):
     """(x, y) for calibration_area_proportion / validation_area_proportion.
 
-    y is the smallest multiple of 0.01 (at least the EyeLink default) whose
-    target rows, centred on the screen, bracket every AOI's content vertically
-    (the padded AOI less its pad). Without an AOI layout: the EyeLink default.
+    y is the smallest multiple of 0.01 whose target rows, centred on the
+    screen, reach the vertical centre of every AOI, capped (to 0.01, rounding
+    down) so the rows stay CALIBRATION_EDGE_MARGIN_DEG inside the top and bottom
+    screen edges, and never below the EyeLink default. Content beyond the rows
+    (the top of the aid banner, the bottom of the response labels) is then within
+    about a degree of a target. Without an AOI layout: the EyeLink default.
     """
     layout = AOI_LAYOUT if layout is None else layout
     if not layout:
         return CALIBRATION_AREA_X, CALIBRATION_AREA_Y_DEFAULT
     half = HEIGHT / 2.0
-    reach = max(max(half - (y + pad), (y + h - pad) - half) for x, y, w, h, pad in layout.values())
-    y_prop = min(1.0, max(CALIBRATION_AREA_Y_DEFAULT, math.ceil(round(reach / half * 100.0, 6)) / 100.0))
-    return CALIBRATION_AREA_X, y_prop
+    reach = max(abs((y + h / 2.0) - half) for x, y, w, h, pad in layout.values())   # padding is symmetric
+    need = math.ceil(round(reach / half * 100.0, 6)) / 100.0
+    cap = math.floor(round((half - CALIBRATION_EDGE_MARGIN_DEG * current_px_per_deg()) / half * 100.0, 6)) / 100.0
+    return CALIBRATION_AREA_X, max(CALIBRATION_AREA_Y_DEFAULT, min(need, cap))
 
 
 def configure_aoi_layout(fonts):
