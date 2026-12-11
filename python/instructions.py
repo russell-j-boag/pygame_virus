@@ -49,10 +49,12 @@ PB_PAD_BASE          = 30   # matches virus_task.py (clear of the run border)
 
 # Run borders: must match RUN_BORDER_COLOURS / RUN_BORDER_WIDTH_BASE in virus_task.py
 RUN_BORDER_COLOURS = (
-    ("orange", (230, 159, 0)),
-    ("green", (0, 158, 115)),
-    ("pink", (204, 121, 167)),   # Okabe-Ito "reddish purple", which looks pink
+    ("skyblue", (86, 180, 233)),
+    ("yellow", (240, 228, 66)),
+    ("vermillion", (213, 94, 0)),
 )
+# Names participants see on the run-types slide (vermillion looks orange).
+RUN_BORDER_LABELS = {"skyblue": "Blue", "yellow": "Yellow", "vermillion": "Orange"}
 RUN_BORDER_WIDTH_BASE = 14
 
 FONT_TITLE_BASE = 36
@@ -1222,7 +1224,7 @@ def draw_run_border_swatch_slide(screen, font_title, font_body, slide):
         rect = pygame.Rect(x0 + i * (sw_w + sw_gap), y, sw_w, sw_h)
         pygame.draw.rect(screen, BG, rect)
         pygame.draw.rect(screen, colour, rect, width=max(2, S(RUN_BORDER_WIDTH_BASE)))
-        label = font_body.render(name.capitalize(), True, WHITE)
+        label = font_body.render(RUN_BORDER_LABELS.get(name, name.capitalize()), True, WHITE)
         screen.blit(label, (rect.centerx - label.get_width() // 2, rect.bottom + label_gap))
 
 

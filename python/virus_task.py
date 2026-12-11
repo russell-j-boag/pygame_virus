@@ -90,13 +90,16 @@ RUN_TYPES = {
 }
 RUN_TYPE_ORDER = ("shared", "complementary", "independent")
 
-# Okabe-Ito colours: distinct from the black/white stimulus, grey background,
-# blue masked-aid label and the green/red/yellow feedback text. The third is
-# Okabe-Ito "reddish purple", which looks pink, so participants see it named Pink.
+# Okabe-Ito sky blue, yellow and vermillion: the triple that stays most distinct
+# under simulated protanopia, deuteranopia and tritanopia (worst pair ~24 dE2000,
+# each ~24 from the grey background). Yellow and vermillion are near the TOO SLOW
+# and INCORRECT feedback hues; the feedback words sit on a dark panel. The data
+# use these names; participants see them labelled Blue, Yellow and Orange
+# (RUN_BORDER_LABELS in instructions.py).
 RUN_BORDER_COLOURS = (
-    ("orange", (230, 159, 0)),
-    ("green", (0, 158, 115)),
-    ("pink", (204, 121, 167)),
+    ("skyblue", (86, 180, 233)),
+    ("yellow", (240, 228, 66)),
+    ("vermillion", (213, 94, 0)),
 )
 RUN_BORDER_WIDTH_BASE = 14
 

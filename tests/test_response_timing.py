@@ -878,7 +878,7 @@ class DesignAndImportTests(unittest.TestCase):
                 mapping.setdefault(b["RUN_TYPE"], set()).add((b["BORDER_COLOUR_NAME"], b["BORDER_COLOUR"]))
             self.assertTrue(all(len(v) == 1 for v in mapping.values()))
             colours = [next(iter(v))[0] for v in mapping.values()]
-            self.assertEqual(sorted(colours), ["green", "orange", "pink"])
+            self.assertEqual(sorted(colours), ["skyblue", "vermillion", "yellow"])
             pairs.update((t, next(iter(v))[0]) for t, v in mapping.items())
         self.assertEqual(set(pairs.values()), {12})
 
