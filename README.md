@@ -94,7 +94,7 @@ cannot (see [TIMING_VALIDATION.md](TIMING_VALIDATION.md)). `--allow-no-vsync` (R
 * **Exact totals.** Counts alternate across a type's 4 runs (shared hard 33, 32, 33, 32 of 50),
   so each type's totals are exact.
 * **Border cue.** A coloured border marks the run type on every screen of the run: orange
-  (230,159,0), green (0,158,115) or purple (204,121,167). Participants learn only that each
+  (230,159,0), green (0,158,115) or pink (204,121,167; Okabe-Ito "reddish purple"). Participants learn only that each
   colour is one of three run types (label-only cue).
 * **Introductions.** The full aid instructions appear before the first run. Later runs open
   with a "RUN n OF 12" screen.

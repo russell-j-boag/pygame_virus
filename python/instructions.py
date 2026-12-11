@@ -51,7 +51,7 @@ PB_PAD_BASE          = 30   # matches virus_task.py (clear of the run border)
 RUN_BORDER_COLOURS = (
     ("orange", (230, 159, 0)),
     ("green", (0, 158, 115)),
-    ("purple", (204, 121, 167)),
+    ("pink", (204, 121, 167)),   # Okabe-Ito "reddish purple", which looks pink
 )
 RUN_BORDER_WIDTH_BASE = 14
 
@@ -94,7 +94,7 @@ SLIDES = [
             "For simplicity, we will call them V-BLACK and V-WHITE. "
             "You'll be shown a similar number of V-BLACK and V-WHITE samples. \n"
             "Your job is to evaluate the following samples to determine which virus is present.\n\n"
-            "The following screens will help you get familiar with the task"
+            "The following screens will help you get familiar with the task."
         ),
     },
     {
@@ -164,6 +164,7 @@ SLIDES = [
     {
         "kind": "example_task_display",
         "callout": "border",
+        "aid_label": "BLACK",   # aided runs show the aid's recommendation, not #####
     },
     {
         "kind": "text",
@@ -174,15 +175,15 @@ SLIDES = [
             "You have 5 seconds to respond on each trial. "
             "Incorrect responses and responses not made before the deadline will reduce your performance score, so try "
             "to respond as quickly and accurately as possible.\n\n"
-            "You may take short breaks at any time between trials\n\n"
+            "You may take short breaks at any time between trials.\n\n"
         ),
     },
     {
         "kind": "text",
         "title": "INSTRUCTIONS COMPLETE", 
         "body": (
-            "You will now begin your first block of trials\n\n"
-            "Please let the experimenter know if you have any questions"
+            "You will now begin your first block of trials.\n\n"
+            "Please let the experimenter know if you have any questions."
         ),
     },
 ]
@@ -576,7 +577,7 @@ def draw_example_task_display(
     """
     Frozen example of a task trial for instruction slides.
     """
-    center = (WIDTH // 2, HEIGHT // 2 + S(20))
+    center = (WIDTH // 2, HEIGHT // 2 + S(20))   # = virus_task.dish_center()
 
     # fixed example stimulus (generated once only)
     cached = get_example_dots(center, DISH_RADIUS)
@@ -655,6 +656,7 @@ def draw_example_task_slide(
     font_aid_label,
     font_aid,
     callout=None,
+    aid_label=MASKED_AID_LABEL,
 ):
     meta = draw_example_task_display(
         screen,
@@ -663,6 +665,7 @@ def draw_example_task_slide(
         font_small=font_small,
         font_aid_label=font_aid_label,
         font_aid=font_aid,
+        aid_label=aid_label,
     )
 
     callout_title_font = font_body
@@ -1277,6 +1280,7 @@ def draw_slide(screen, font_title, font_body, font_button, font_small, font_aid_
             font_aid_label=font_aid_label,
             font_aid=font_aid,
             callout=slide.get("callout"),
+            aid_label=slide.get("aid_label", MASKED_AID_LABEL),
         )
         
     elif kind == "automation_example":

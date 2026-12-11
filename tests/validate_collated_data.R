@@ -35,7 +35,7 @@ cat_line <- function(...) cat(..., "\n", sep = "")
 TOL <- 1e-9
 N_DOTS <- 3600
 RUN_TYPE_ORDER <- c("shared", "complementary", "independent")
-COLOURS <- c("orange", "green", "purple")
+COLOURS <- c("orange", "green", "pink")
 AID_ACC <- list(shared = c(hard = .65, easy = .95), complementary = c(hard = .95, easy = .65),
                 independent = c(hard = .80, easy = .80))
 DEADLINE_S <- 5

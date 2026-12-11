@@ -91,11 +91,12 @@ RUN_TYPES = {
 RUN_TYPE_ORDER = ("shared", "complementary", "independent")
 
 # Okabe-Ito colours: distinct from the black/white stimulus, grey background,
-# blue masked-aid label and the green/red/yellow feedback text.
+# blue masked-aid label and the green/red/yellow feedback text. The third is
+# Okabe-Ito "reddish purple", which looks pink, so participants see it named Pink.
 RUN_BORDER_COLOURS = (
     ("orange", (230, 159, 0)),
     ("green", (0, 158, 115)),
-    ("purple", (204, 121, 167)),
+    ("pink", (204, 121, 167)),
 )
 RUN_BORDER_WIDTH_BASE = 14
 
@@ -498,13 +499,14 @@ def SP(x):  # scale padding/spacing; keeps ints
   
 # Base geometry
 DISH_RADIUS_BASE = 260
+DISH_CENTER_DY_BASE = 20   # dish centre sits this far below the screen centre (base px)
 DOT_RADIUS_BASE  = 3
 N_DOTS = 3600
 DOT_ALPHA = 255  # 0–255 (lower = more transparent)
 
 # Fixation cross
 FIX_SIZE_BASE      = 21
-FIX_THICKNESS_BASE = 2
+FIX_THICKNESS_BASE = 3
 
 # Progress bar
 PB_W_BASE, PB_H_BASE = 224, 16
@@ -524,7 +526,7 @@ BLACK = (0, 0, 0)
 WHITE = (255, 255, 255)
 LIGHT_GREY = (170, 170, 170)
 DARK_GREY = (60, 60, 60)
-FIX_COLOR = LIGHT_GREY      # fixation cross colour
+FIX_COLOR = BLACK           # fixation cross colour (about 5:1 on the grey background)
 MASKED_AID_LABEL = "#####"
 MASKED_AID_COLOR = (35, 85, 125)
 
@@ -555,9 +557,14 @@ DELTA_MAX  = 0.25            # easiest allowed (75/25 split)
 # Feedback screen (post-trial)
 # -----------------------------
 FEEDBACK_MS = 1000   # duration of feedback screen in ms
+# Feedback words are bold, on a dark panel, so each colour is at least 4.5:1
+# (WCAG contrast ratio) against it: CORRECT ~6.5:1, INCORRECT ~4.8:1, TOO SLOW ~8:1.
 FEEDBACK_CORRECT_COLOR = (0, 200, 0)
-FEEDBACK_ERROR_COLOR   = (220, 50, 50)
+FEEDBACK_ERROR_COLOR   = (255, 90, 90)
 FEEDBACK_SLOW_COLOR    = (200, 200, 0)
+FEEDBACK_PANEL_COLOR   = BG_INSTRUCTIONS
+FEEDBACK_PANEL_PAD_X_BASE = 40
+FEEDBACK_PANEL_PAD_Y_BASE = 20
 
 # Trial timing
 FIXATION_DURATION_MS = 750
@@ -2176,11 +2183,16 @@ def draw_begin_block_screen_state(screen, font_body, block_cfg):
     )
 
 
+def dish_center():
+    """Centre of the sample dish; the fixation cross is drawn here too."""
+    return (WIDTH // 2, HEIGHT // 2 + S(DISH_CENTER_DY_BASE))
+
+
 def draw_fixation_screen_state(screen):
     screen.fill(BG)
     draw_fixation_cross(
         screen,
-        center=(WIDTH // 2, HEIGHT // 2),
+        center=dish_center(),
         size=FIX_SIZE,
         color=FIX_COLOR,
         thickness=FIX_THICKNESS,
@@ -2197,22 +2209,26 @@ def draw_feedback_screen_state(
     prompt_font=None,
     prompt_color=WHITE,
 ):
+    """Feedback word and prompt, centred on a dark panel so the coloured word is easy to read."""
     if prompt_font is None:
         prompt_font = font
 
     screen.fill(bg_color)
 
     img = font.render(msg, True, text_color)
-    screen.blit(
-        img,
-        (WIDTH // 2 - img.get_width() // 2, HEIGHT // 2 - img.get_height() // 2),
-    )
-
     pimg = prompt_font.render(prompt_text, True, prompt_color)
-    screen.blit(
-        pimg,
-        (WIDTH // 2 - pimg.get_width() // 2, HEIGHT // 2 + img.get_height() // 2 + S(16)),
-    )
+    gap = S(16)
+    content_w = max(img.get_width(), pimg.get_width())
+    content_h = img.get_height() + gap + pimg.get_height()
+
+    panel = pygame.Rect(0, 0, content_w + 2 * S(FEEDBACK_PANEL_PAD_X_BASE),
+                        content_h + 2 * S(FEEDBACK_PANEL_PAD_Y_BASE))
+    panel.center = (WIDTH // 2, HEIGHT // 2)
+    pygame.draw.rect(screen, FEEDBACK_PANEL_COLOR, panel, border_radius=S(10))
+
+    top = panel.top + S(FEEDBACK_PANEL_PAD_Y_BASE)
+    screen.blit(img, (WIDTH // 2 - img.get_width() // 2, top))
+    screen.blit(pimg, (WIDTH // 2 - pimg.get_width() // 2, top + img.get_height() + gap))
 
 
 def draw_block_complete_screen_state(screen, font_body, block_name, block_cfg=None):
@@ -2773,22 +2789,9 @@ def show_feedback_screen(
                 if elapsed >= min_show_ms:
                     return  # any key continues
 
-        screen.fill(bg_color)
-
-        # Main message (center)
-        img = font.render(msg, True, text_color)
-        screen.blit(
-            img,
-            (WIDTH // 2 - img.get_width() // 2,
-             HEIGHT // 2 - img.get_height() // 2)
-        )
-
-        # Prompt (below)
-        pimg = prompt_font.render(prompt_text, True, prompt_color)
-        screen.blit(
-            pimg,
-            (WIDTH // 2 - pimg.get_width() // 2,
-             HEIGHT // 2 + img.get_height() // 2 + S(16))
+        draw_feedback_screen_state(
+            screen, font, msg, bg_color=bg_color, text_color=text_color,
+            prompt_text=prompt_text, prompt_font=prompt_font, prompt_color=prompt_color,
         )
 
         flip_display()
@@ -2816,7 +2819,7 @@ def press_any_key_screen(
 
 def fixation_cross_screen(screen, clock, ms):
     t0 = pygame.time.get_ticks()
-    center = (WIDTH // 2, HEIGHT // 2)
+    center = dish_center()
 
     while pygame.time.get_ticks() - t0 < ms:
         clock.tick(FPS)
@@ -2829,7 +2832,7 @@ def fixation_cross_screen(screen, clock, ms):
 
         screen.fill(BG)
 
-        # Draw central fixation cross
+        # Fixation cross at the dish centre, where the sample appears
         draw_fixation_cross(
             screen,
             center=center,
@@ -3091,6 +3094,7 @@ def load_ui_fonts():
         "small": load_font(FONT_LIGHT, max(9, S(FONT_SMALL_BASE))),
         "aid_label": load_font(FONT_LIGHT, max(9, S(FONT_AID_LABEL_BASE))),
         "aid": load_font(FONT_BOLD, max(10, S(FONT_AID_BASE))),
+        "feedback": load_font(FONT_BOLD, max(12, S(FONT_TITLE_BASE))),
     }
 
 
@@ -3393,7 +3397,7 @@ def maybe_show_feedback(screen, clock, fonts, response, correct, feedback_on):
     show_feedback_screen(
         screen=screen,
         clock=clock,
-        font=fonts["title"],
+        font=fonts.get("feedback", fonts["title"]),
         msg=feedback_msg,
         bg_color=BG,
         text_color=feedback_color,
@@ -3826,7 +3830,7 @@ def run_experiment(args, timing):
     if not any(block_type(b) == "CALIBRATION" for b in blocks_to_run):
         calibration = resolve_saved_calibration(participant_id, output_dir=output_dir, pilot=pilot)
 
-    center = (WIDTH // 2, HEIGHT // 2 + S(20))
+    center = dish_center()
     all_results = []
     all_postblock_slider_rows = []
     all_questionnaire_rows = []

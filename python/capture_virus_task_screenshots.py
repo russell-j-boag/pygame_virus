@@ -306,7 +306,7 @@ def render_block(writer, surface, fonts, keymap, block_cfg, feedback_idx):
     feedback_msg, feedback_color = FEEDBACK_EXAMPLES[feedback_idx % len(FEEDBACK_EXAMPLES)]
     task.draw_feedback_screen_state(
         surface,
-        fonts["title"],
+        fonts["feedback"],
         feedback_msg,
         bg_color=task.BG,
         text_color=feedback_color,
