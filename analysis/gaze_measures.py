@@ -4,8 +4,9 @@
 Input
   * data_virus_all.csv (collate_data.R): one row per trial with et_trialid,
     edf_file and the padded AOIs (aoi_<name>_{x,y,w,h,pad}, px; all static).
-    AID, TIMER and PROGRESS are rectangles; STIM (the sample dish) is the circle
-    inscribed in its box (IAREA ELLIPSE in the EDF).
+    AID, TIMER, PROGRESS, RESP_D and RESP_J (the left / right response-label
+    columns) are rectangles; STIM (the sample dish) is the circle inscribed in
+    its box (IAREA ELLIPSE in the EDF).
   * One ASC file per block. On the lab PC convert each EDF with SR Research's
     edf2asc (EyeLink Developers Kit, or File > Convert in Data Viewer):
         edf2asc -y results_p001_20270301_101500_b02_MANUAL.edf
@@ -20,8 +21,11 @@ recorded eye (the right eye when both were recorded).
 Per trial (response window = [STIM_ONSET, RESPONSE or TIMEOUT), tracker ms):
   first_fix_latency_aid_ms  start of the first fixation on AID in the window - onset
                             (a fixation that began before onset counts from onset)
-  dwell_<aoi>_ms            fixation time in the window on AID, STIM, TIMER, PROGRESS;
-                            prop_* = dwell / window length
+  dwell_<aoi>_ms            fixation time in the window on AID, STIM, TIMER, PROGRESS,
+                            RESP_D, RESP_J; prop_<aoi> = dwell / window length
+  dwell_resp_chosen_ms      dwell on the label column of the key pressed (D or J,
+  dwell_resp_other_ms       from response + key_black / key_white) and on the other
+                            column; blank on timeouts
   n_transitions_aid_stim    switches between AID and STIM over the window's fixation
                             sequence (other fixations are skipped)
   n_blinks                  blinks overlapping the window
@@ -31,7 +35,7 @@ Per trial (response window = [STIM_ONSET, RESPONSE or TIMEOUT), tracker ms):
                             stim_lum_diff_pct is copied from the trial row (the sample's
                             luminance vs the 50/50 reference: a pupil covariate)
 A fixation is assigned to the AOI containing its average position (order AID,
-STIM, TIMER, PROGRESS; the padded AOIs never overlap). Fixation intervals are
+STIM, TIMER, PROGRESS, RESP_D, RESP_J; the padded AOIs never overlap). Fixation intervals are
 [start, start + duration).
 
 Checks: the ASC onset (STIM_ONSET message - offset) must match the CSV's
@@ -55,18 +59,21 @@ import sys
 from typing import Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
-AOI_ORDER = ("AID", "STIM", "TIMER", "PROGRESS")
-AOI_SHAPES = {"AID": "RECTANGLE", "STIM": "ELLIPSE", "TIMER": "RECTANGLE", "PROGRESS": "RECTANGLE"}
+AOI_ORDER = ("AID", "STIM", "TIMER", "PROGRESS", "RESP_D", "RESP_J")
+AOI_SHAPES = {"AID": "RECTANGLE", "STIM": "ELLIPSE", "TIMER": "RECTANGLE", "PROGRESS": "RECTANGLE",
+              "RESP_D": "RECTANGLE", "RESP_J": "RECTANGLE"}
 BASELINE_MS = 200.0
 ONSET_TOL_MS = 1.0   # + half the clock-pair gap + 0.1 ms drift allowance, per trial
 OUT_FIELDS = (
     "participant_id", "run_timestamp", "block", "block_idx", "trial", "et_trialid", "edf_file",
     "onset_ms", "end_ms", "window_ms", "onset_vs_clock_pair_ms",
-    "first_fix_latency_aid_ms", "dwell_aid_ms", "dwell_stim_ms", "dwell_timer_ms", "dwell_progress_ms",
-    "prop_aid", "prop_stim", "n_fixations", "n_transitions_aid_stim", "n_blinks",
+    "first_fix_latency_aid_ms", *(f"dwell_{n.lower()}_ms" for n in AOI_ORDER),
+    *(f"prop_{n.lower()}" for n in AOI_ORDER), "response_key", "dwell_resp_chosen_ms", "dwell_resp_other_ms",
+    "n_fixations", "n_transitions_aid_stim", "n_blinks",
     "pupil_baseline", "pupil_mean", "pupil_bc", "prop_missing_samples", "stim_lum_diff_pct",
 )
-TRUTH_FIELDS = ("first_fix_latency_aid_ms", "dwell_aid_ms", "dwell_stim_ms", "dwell_timer_ms", "dwell_progress_ms",
+TRUTH_FIELDS = ("first_fix_latency_aid_ms", *(f"dwell_{n.lower()}_ms" for n in AOI_ORDER),
+                "dwell_resp_chosen_ms", "dwell_resp_other_ms",
                 "n_transitions_aid_stim", "n_blinks", "pupil_baseline", "pupil_mean")
 
 _MSG = re.compile(r"^MSG\s+(\d+)\s+(.*)$")
@@ -180,6 +187,12 @@ def aoi_at(rects, x, y) -> Optional[str]:
     return None
 
 
+def response_key(row: Dict[str, str]) -> Optional[str]:
+    """The key pressed (D or J) from the response and the participant's key mapping; None on a timeout."""
+    key = {"BLACK": row.get("key_black"), "WHITE": row.get("key_white")}.get(row.get("response", ""))
+    return key if key in ("D", "J") else None
+
+
 def trial_measures(tr: Trial, row: Dict[str, str]) -> Dict[str, object]:
     onset = tr.event_time("STIM_ONSET")
     end = tr.event_time("RESPONSE")
@@ -213,16 +226,19 @@ def trial_measures(tr: Trial, row: Dict[str, str]) -> Dict[str, object]:
     valid = [p for p in in_win if p is not None]
     pb = sum(base) / len(base) if base else None
     pm = sum(valid) / len(valid) if valid else None
-    stim = dwell["STIM"]
     clock = _num(row.get("et_onset_tracker_ms", "") or "")
     gap = _num(row.get("et_clock_gap_ms", "") or "") or 0.0
     out["_onset_tol_ms"] = ONSET_TOL_MS + gap / 2.0 + 0.1
+    key = response_key(row)
+    for n in AOI_ORDER:
+        out[f"dwell_{n.lower()}_ms"] = dwell[n]
+        out[f"prop_{n.lower()}"] = round(dwell[n] / win, 6) if win else ""
     out.update(
         window_ms=win, onset_vs_clock_pair_ms="" if clock is None else round(onset - clock, 4),
         first_fix_latency_aid_ms="" if first_aid is None else first_aid,
-        dwell_aid_ms=dwell["AID"], dwell_stim_ms=stim, dwell_timer_ms=dwell["TIMER"],
-        dwell_progress_ms=dwell["PROGRESS"], prop_aid=round(dwell["AID"] / win, 6) if win else "",
-        prop_stim=round(stim / win, 6) if win else "",
+        response_key=key or "",
+        dwell_resp_chosen_ms=dwell[f"RESP_{key}"] if key else "",
+        dwell_resp_other_ms=dwell["RESP_J" if key == "D" else "RESP_D"] if key else "",
         n_fixations=n_fix, n_transitions_aid_stim=max(0, len(seq) - 1), n_blinks=n_blinks,
         pupil_baseline="" if pb is None else pb, pupil_mean="" if pm is None else pm,
         pupil_bc="" if (pb is None or pm is None) else pm - pb,
@@ -316,6 +332,9 @@ def main(argv=None):
     if done:
         mean = lambda k: sum(float(m[k]) for m in done if m[k] != "") / max(1, sum(1 for m in done if m[k] != ""))
         print(f"[GAZE] mean prop_aid {mean('prop_aid'):.3f}, prop_stim {mean('prop_stim'):.3f}, "
+              f"prop_resp_d {mean('prop_resp_d'):.3f}, prop_resp_j {mean('prop_resp_j'):.3f}, "
+              f"dwell_resp_chosen_ms {mean('dwell_resp_chosen_ms'):.1f}, "
+              f"dwell_resp_other_ms {mean('dwell_resp_other_ms'):.1f}, "
               f"transitions {mean('n_transitions_aid_stim'):.2f}, pupil_bc {mean('pupil_bc'):.1f}")
     if a.compare_truth:
         bad, worst = compare_truth(measures, a.compare_truth)

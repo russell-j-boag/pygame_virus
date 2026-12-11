@@ -360,6 +360,22 @@ class InstructionSlideTests(unittest.TestCase):
             lum = mean_luminance(screen)
             self.assertLess(abs(lum / task.grey_luminance(128) - 1), 0.25, (i, lum))
 
+    def test_slide_trial_frame_matches_the_task_layout(self):
+        for name in ("DISH_CENTER_DY_BASE", "RESP_LABEL_BOTTOM_MARGIN_BASE", "RESP_LABEL_LINE_GAP_BASE",
+                     "RESP_LABEL_INNER_X_BASE", "DISH_RADIUS_BASE"):
+            self.assertEqual(getattr(instructions, name), getattr(task, name), name)
+        pygame.init()
+        for w, h in ((1280, 720), (1920, 1080)):
+            with self.subTest(res=(w, h)):
+                screen, fonts = setup(w, h)
+                ifonts = instructions.configure_display(screen)
+                meta = instructions.draw_example_task_display(screen, ifonts[0], ifonts[1], ifonts[3],
+                                                              ifonts[4], ifonts[5])
+                self.assertEqual(meta["dish_center"], task.dish_center())
+                self.assertEqual(meta["dish_radius"], task.DISH_RADIUS)
+                lay = task.response_label_layout(fonts["small"])
+                self.assertEqual(meta["prompt_cols"], (lay["D"], lay["J"]))
+
     def test_no_transparency_level_slides(self):
         callouts = {s.get("callout") for s in instructions.SLIDES}
         titles = {s.get("title") for s in instructions.SLIDES}

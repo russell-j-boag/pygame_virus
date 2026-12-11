@@ -16,7 +16,7 @@ import eyetracker as et  # noqa: E402
 
 # Padded AOIs (x, y, w, h): STIM is the circle inscribed in its box (centre 640, 390; radius 250).
 AOIS = {"aid": (540, 20, 200, 100), "stim": (390, 140, 500, 500), "timer": (0, 0, 100, 60),
-        "progress": (1100, 0, 180, 70)}
+        "progress": (1100, 0, 180, 70), "resp_d": (300, 650, 120, 60), "resp_j": (860, 650, 120, 60)}
 
 
 def aoi_row(**extra):
@@ -84,6 +84,26 @@ class HandBuiltTests(unittest.TestCase):
         self.assertAlmostEqual(m["onset_vs_clock_pair_ms"], -0.3)
         self.assertEqual(m["stim_lum_diff_pct"], "-3.5")
 
+    def test_response_label_dwell(self):
+        text = ("MSG\t1000 TRIALID B2T3\nSTART\t1000 \tRIGHT\tSAMPLES\tEVENTS\nMSG\t2000 0 STIM_ONSET B2T3\n"
+                "MSG\t3000 0 RESPONSE WHITE D\n"
+                "EFIX R   2100\t2299\t200\t  350.0\t  680.0\t 900\n"      # RESP_D (left column)
+                "EFIX R   2300\t2599\t300\t  900.0\t  700.0\t 900\n"      # RESP_J (right column)
+                "EFIX R   2600\t2699\t100\t  640.0\t  690.0\t 900\n")     # between the columns: none
+        # WHITE pressed; the white key is D for this participant, so the chosen label is RESP_D.
+        m = self.measures(text, aoi_row(et_trialid="B2T3", response="WHITE", key_black="J", key_white="D"),
+                          trialid="B2T3")
+        self.assertEqual((m["dwell_resp_d_ms"], m["dwell_resp_j_ms"]), (200.0, 300.0))
+        self.assertEqual((m["prop_resp_d"], m["prop_resp_j"]), (0.2, 0.3))
+        self.assertEqual((m["response_key"], m["dwell_resp_chosen_ms"], m["dwell_resp_other_ms"]), ("D", 200.0, 300.0))
+        m = self.measures(text, aoi_row(et_trialid="B2T3", response="WHITE", key_black="D", key_white="J"),
+                          trialid="B2T3")
+        self.assertEqual((m["response_key"], m["dwell_resp_chosen_ms"], m["dwell_resp_other_ms"]), ("J", 300.0, 200.0))
+        m = self.measures(text.replace("RESPONSE WHITE D", "TIMEOUT"),
+                          aoi_row(et_trialid="B2T3", response="TIMEOUT", key_black="D", key_white="J"), trialid="B2T3")
+        self.assertEqual((m["response_key"], m["dwell_resp_chosen_ms"], m["dwell_resp_other_ms"]), ("", "", ""))
+        self.assertEqual(m["dwell_resp_d_ms"], 200.0)
+
     def test_circle_not_box(self):
         self.assertEqual(gm.aoi_at(gm._aoi_rects(aoi_row()), 400.0, 160.0), None)    # box corner
         self.assertEqual(gm.aoi_at(gm._aoi_rects(aoi_row()), 640.0, 141.0), "STIM")  # top of the circle
@@ -118,7 +138,9 @@ class SimulatedTrackerTests(unittest.TestCase):
             tr.open_block_file("B0000001", str(Path(td) / "blk.edf"))
             for i in range(1, 41):
                 tid = f"B2T{i}"
-                row = aoi_row(et_trialid=tid, edf_file="blk.asc")
+                key_black = rng.choice("DJ")
+                row = aoi_row(et_trialid=tid, edf_file="blk.asc", key_black=key_black,
+                              key_white="J" if key_black == "D" else "D")
                 tr.message(f"TRIALID {tid}")
                 tr.start_recording()
                 c.t += 0.75
@@ -128,29 +150,34 @@ class SimulatedTrackerTests(unittest.TestCase):
                 c.t += 10.0 if rt is None else rt
                 if rt is None:
                     tr.message("TIMEOUT", c.t - (onset + 10.0))
+                    row["response"] = "TIMEOUT"
                 else:
-                    tr.message("RESPONSE BLACK D", 0.0)
+                    tr.message(f"RESPONSE BLACK {key_black}", 0.0)
+                    row["response"] = "BLACK"
                 c.t += 0.6
                 for m in iareas(0):
                     tr.message(m, c.t - onset)
                 tr.trial_var("block", "AUTOMATION1")
+                tr.trial_var("response_key", "NA" if rt is None else key_black)
                 tr.message("TRIAL_RESULT 1")
                 tr.stop_recording()
                 rows.append(row)
             out = tr.close_and_transfer()
             trials = gm.parse_asc(out["edf_local_path"])
         truth = {t["et_trialid"]: t for t in tr.truth}
-        n_aid = 0
+        n_aid = n_resp = 0
         for row in rows:
             m = gm.trial_measures(trials[row["et_trialid"]], row)
             t = truth[row["et_trialid"]]
             n_aid += float(m["dwell_aid_ms"] or 0) > 0
+            n_resp += float(m["dwell_resp_d_ms"] or 0) + float(m["dwell_resp_j_ms"] or 0) > 0
             for k in gm.TRUTH_FIELDS:
                 if t[k] is None:
                     self.assertEqual(m[k], "", (row["et_trialid"], k))
                 else:
                     self.assertAlmostEqual(float(m[k]), float(t[k]), places=6, msg=(row["et_trialid"], k))
         self.assertGreater(n_aid, 5)
+        self.assertGreater(n_resp, 0)
 
 
 if __name__ == "__main__":

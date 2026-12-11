@@ -75,6 +75,19 @@ class HelperTests(unittest.TestCase):
         self.assertIn("sample_rate 1000", cmds)
         self.assertIn("calibration_type = HV9", cmds)
         self.assertTrue(any(c.startswith("file_sample_data") and "AREA" in c for c in cmds))
+        # EyeLink default target area unless the task widens it; logged in the block rows.
+        self.assertIn("calibration_area_proportion = 0.88 0.83", cmds)
+        self.assertIn("validation_area_proportion = 0.88 0.83", cmds)
+        cmds = et.setup_commands(1920, 1080, calibration_area=(0.88, 0.98))
+        self.assertIn("calibration_area_proportion = 0.88 0.98", cmds)
+        self.assertIn("validation_area_proportion = 0.88 0.98", cmds)
+        tr = et.make_tracker("simulated", write_asc=False)
+        tr.open_session((1920, 1080), {"px_per_deg": 37.9, "calibration_area_proportion": (0.88, 0.98)})
+        self.assertIn("calibration_area_proportion = 0.88 0.98", tr.commands)
+        fields = tr.session_fields()
+        self.assertEqual((fields["calibration_area_proportion"], fields["validation_area_proportion"]),
+                         ("0.88 0.98", "0.88 0.98"))
+        self.assertIn("calibration_area_proportion", et.ET_BLOCK_FIELDS)
 
     def test_make_tracker_modes(self):
         self.assertIsInstance(et.make_tracker("none"), et.NullTracker)
@@ -182,7 +195,10 @@ class SimulatedTrackerTests(unittest.TestCase):
             tr.message("!V IAREA ELLIPSE 2 358 98 922 662 STIM", c.now() - onset)
             tr.message("!V IAREA RECTANGLE 3 0 0 90 60 TIMER", c.now() - onset)
             tr.message("!V IAREA RECTANGLE 4 1010 0 1280 70 PROGRESS", c.now() - onset)
+            tr.message("!V IAREA RECTANGLE 5 300 660 420 720 RESP_D", c.now() - onset)
+            tr.message("!V IAREA RECTANGLE 6 860 660 980 720 RESP_J", c.now() - onset)
             tr.trial_var("block", "AUTOMATION1")
+            tr.trial_var("response_key", "J")
             tr.trial_var("reliability", "0.95")
             tr.message("TRIAL_RESULT 1")
             tr.stop_recording()
@@ -201,7 +217,12 @@ class SimulatedTrackerTests(unittest.TestCase):
         self.assertGreater(n_corner, 0)
         truth = tr.truth
         self.assertEqual(set(k for k in truth[0] if k.startswith("dwell_")),
-                         {"dwell_aid_ms", "dwell_stim_ms", "dwell_timer_ms", "dwell_progress_ms"})
+                         {"dwell_aid_ms", "dwell_stim_ms", "dwell_timer_ms", "dwell_progress_ms",
+                          "dwell_resp_d_ms", "dwell_resp_j_ms", "dwell_resp_chosen_ms", "dwell_resp_other_ms"})
+        # The response was J: the chosen label is RESP_J, the other RESP_D.
+        self.assertEqual([t["dwell_resp_chosen_ms"] for t in truth], [t["dwell_resp_j_ms"] for t in truth])
+        self.assertEqual([t["dwell_resp_other_ms"] for t in truth], [t["dwell_resp_d_ms"] for t in truth])
+        self.assertGreater(sum(t["dwell_resp_d_ms"] + t["dwell_resp_j_ms"] for t in truth), 0)
         self.assertGreater(sum(t["dwell_stim_ms"] for t in truth), sum(t["dwell_aid_ms"] for t in truth))
         self.assertGreater(sum(t["n_transitions_aid_stim"] for t in truth), 0)
         first = [line for _, _, line in tr._block_lines if line.startswith("EFIX")][0]

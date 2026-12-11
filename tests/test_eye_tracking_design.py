@@ -265,10 +265,48 @@ class AOITests(unittest.TestCase):
                     for name in task.AOI_NAMES:
                         self.assertLessEqual(lay[name][4], task.AOI_PAD_DEG * ppd + 1e-9)
                         self.assertGreater(lay[name][4], 0.4 * ppd, name)   # never a token pad
-                    # TIMER / PROGRESS keep the full degree; only AID / STIM can be capped.
+                    # TIMER / PROGRESS keep the full degree; the label columns are symmetric.
                     self.assertAlmostEqual(lay["TIMER"][4], task.AOI_PAD_DEG * ppd)
                     self.assertAlmostEqual(lay["PROGRESS"][4], task.AOI_PAD_DEG * ppd)
-                    self.assertAlmostEqual(lay["AID"][4], lay["STIM"][4])
+                    self.assertAlmostEqual(lay["RESP_D"][4], lay["RESP_J"][4])
+
+    def test_placeholder_geometry_gives_every_aoi_the_full_degree(self):
+        """53 cm / 60 cm at 1920x1080: aid banner and dish > 2 deg + 1 px apart, and each response
+        label's padded box > 2 deg from the dish circle (padded RESP and STIM > 1 deg apart)."""
+        _, fonts = setup_display(1920, 1080, task.SCREEN_WIDTH_CM_DEFAULT, task.VIEW_DISTANCE_CM_DEFAULT)
+        lay, raw, ppd = task.AOI_LAYOUT, task.aoi_regions_unpadded(fonts), task.current_px_per_deg()
+        for name in task.AOI_NAMES:
+            self.assertAlmostEqual(lay[name][4], task.AOI_PAD_DEG * ppd, msg=name)
+        self.assertGreater(task.aoi_gap("AID", raw["AID"], "STIM", raw["STIM"]), 2 * ppd + 1)
+        for name in ("RESP_D", "RESP_J"):
+            self.assertGreater(task.aoi_gap("STIM", raw["STIM"], name, lay[name][:4]), 2 * ppd, name)
+        # Labels: D's column left of the dish centre, J's right, at the bottom, under the dish.
+        cx, cy = task.dish_center()
+        d, j = raw["RESP_D"], raw["RESP_J"]
+        self.assertLess(d[0] + d[2], cx)
+        self.assertGreater(j[0], cx)
+        self.assertEqual(cx - (d[0] + d[2]), j[0] - cx)
+        self.assertGreater(d[1], cy + raw["STIM"][3] / 2)
+        self.assertLessEqual(d[1] + d[3], 1080 - 8)
+
+    def test_calibration_targets_bracket_the_aois(self):
+        for w, h in ((1280, 720), (1920, 1080), (1512, 982), (2560, 1440), (1920, 1200)):
+            with self.subTest(res=(w, h)):
+                _, fonts = setup_display(w, h)
+                x_prop, y_prop = task.calibration_area_proportion()
+                self.assertEqual(x_prop, 0.88)
+                self.assertLessEqual(y_prop, 1.0)
+                raw = task.aoi_regions_unpadded(fonts)
+                top = min(r[1] for r in raw.values())
+                bottom = max(r[1] + r[3] for r in raw.values())
+                self.assertLessEqual(h / 2 * (1 - y_prop), top + 1e-9)
+                self.assertGreaterEqual(h / 2 * (1 + y_prop), bottom - 1e-9)
+                # the smallest such area (to 0.01)
+                y_less = y_prop - 0.01
+                self.assertTrue(h / 2 * (1 - y_less) > top or h / 2 * (1 + y_less) < bottom)
+                self.assertEqual(task.et_geometry()["calibration_area_proportion"], (x_prop, y_prop))
+        task.AOI_LAYOUT = None
+        self.assertEqual(task.calibration_area_proportion(), (0.88, 0.83))
 
     def test_aois_cover_what_is_drawn(self):
         """Every non-background pixel of each HUD element lies inside its (unpadded) AOI."""
@@ -276,8 +314,8 @@ class AOITests(unittest.TestCase):
         raw = task.aoi_regions_unpadded(fonts)
         layer = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
         center = task.dish_center()
-        ui = {"fonts": fonts, "key_names": {"black": "D", "white": "J"}, "trials_left": 188, "n_trials": 300}
-        for label in ("BLACK", "WHITE"):
+        for keys, label in (({"black": "D", "white": "J"}, "BLACK"), ({"black": "J", "white": "D"}, "WHITE")):
+            ui = {"fonts": fonts, "key_names": keys, "trials_left": 188, "n_trials": 300}
             aid = {"mode": "automation", "label": label, "visible": True, "transparency_level": "none",
                    "evidence_black_pct": None, "evidence_white_pct": None}
             dots, _, _ = task.make_trial_dots(task.N_DOTS, .5, center, task.DISH_RADIUS)

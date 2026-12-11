@@ -51,6 +51,11 @@ DISH_EDGE = BLACK     # thin edge
 
 # Base geometry
 DISH_RADIUS_BASE = 260
+# Same layout as virus_task.py (tests/test_eye_tracking_display.py checks they match):
+DISH_CENTER_DY_BASE = 34            # = virus_task.DISH_CENTER_DY_BASE
+RESP_LABEL_BOTTOM_MARGIN_BASE = 8   # = virus_task.RESP_LABEL_BOTTOM_MARGIN_BASE
+RESP_LABEL_LINE_GAP_BASE = 3        # = virus_task.RESP_LABEL_LINE_GAP_BASE
+RESP_LABEL_INNER_X_BASE = 224       # = virus_task.RESP_LABEL_INNER_X_BASE
 DOT_RADIUS_BASE  = 3
 N_DOTS = 3600
 DOT_ALPHA = 255 
@@ -578,7 +583,7 @@ def draw_example_task_display(
     """
     Frozen example of a task trial for instruction slides.
     """
-    center = (WIDTH // 2, HEIGHT // 2 + S(20))   # = virus_task.dish_center()
+    center = (WIDTH // 2, HEIGHT // 2 + S(DISH_CENTER_DY_BASE))   # = virus_task.dish_center()
 
     # fixed example stimulus (generated once only)
     cached = get_example_dots(center, DISH_RADIUS)
@@ -617,14 +622,8 @@ def draw_example_task_display(
         pygame.draw.circle(dot_layer, (r, g, b, DOT_ALPHA), (x, y), DOT_RADIUS)
     screen.blit(dot_layer, (0, 0))
 
-    # bottom prompt
-    prompt_rect = draw_trial_prompt_stacked(
-        screen,
-        font_small,
-        HEIGHT - S(80),
-        key_black_name="D",
-        key_white_name="J",
-    )
+    # response labels (bottom: D's column left, J's right)
+    prompt = draw_trial_prompt_stacked(screen, font_small, key_black_name="D", key_white_name="J")
 
     aid_layout = draw_aid_recommendation_top_center(
         screen,
@@ -649,7 +648,8 @@ def draw_example_task_display(
         "aid_rect": aid_layout["value_rect"],
         "aid_anchor": aid_layout["value_rect"].center if aid_layout["value_rect"] is not None else (WIDTH // 2, PB_PAD + PB_H + S(50)),
         "aid_detail_rects": aid_layout["detail_rects"],
-        "prompt_rect": prompt_rect,
+        "prompt_rect": prompt["D"].union(prompt["J"]),
+        "prompt_cols": (prompt["D"], prompt["J"]),
     }
     
 
@@ -785,13 +785,9 @@ def draw_example_task_slide(
         keys_body = "The response keys to use will be shown here"
         kw, kh = measure_callout_box(keys_title, keys_body, callout_title_font, callout_body_font)
 
-        # moved slightly lower
-        rect_keys = pygame.Rect(
-            WIDTH // 2 - kw // 2 - S(120),
-            HEIGHT - S(260),
-            kw,
-            kh,
-        )
+        # Centred over the lower part of the dish, one arrow to each label column.
+        col_d, col_j = meta["prompt_cols"]
+        rect_keys = pygame.Rect(WIDTH // 2 - kw // 2, col_d.top - S(110) - kh, kw, kh)
 
         draw_callout_box(
             screen,
@@ -801,18 +797,14 @@ def draw_example_task_slide(
             callout_title_font,
             callout_body_font,
         )
-        target = (
-            meta["prompt_rect"].midtop[0],
-            meta["prompt_rect"].midtop[1] - S(12),
-        )
-
-        draw_arrow(
-            screen,
-            rect_keys.midbottom,
-            target,
-            color=ELEMENT_COLOR,
-            width=max(1, S(2)),
-        )
+        for start, col in ((rect_keys.bottomleft, col_d), (rect_keys.bottomright, col_j)):
+            draw_arrow(
+                screen,
+                (start[0] + (S(16) if col is col_d else -S(16)), start[1]),
+                (col.centerx, col.top - S(8)),
+                color=ELEMENT_COLOR,
+                width=max(1, S(2)),
+            )
     
 
 def draw_automation_example_slide(
@@ -1073,82 +1065,35 @@ def draw_progress_bar(surface, trials_left, total_trials):
         pygame.draw.rect(surface, WHITE, (x, y, fill_w, PB_H), border_radius=max(1, S(6)))
         
 
-def draw_trial_prompt_stacked(screen, font_small, y_pos, key_black_name: str, key_white_name: str):
-    """
-    Bottom prompt, always laid out as:
-
-        (LEFT COLUMN)                 (RIGHT COLUMN)
-        key D meaning label           key J meaning label
-        Press D                       Press J
-
-    But the meaning (V-BLACK vs V-WHITE) + text colour (black vs white)
-    follows the participant-specific key mapping:
-      - whichever key maps to BLACK is rendered in BLACK
-      - whichever key maps to WHITE is rendered in WHITE
-    """
-
-    # Mapping from key-name -> category
-    # (key_black_name is either "D" or "J"; key_white_name is the other)
-    meaning_by_key = {
-        key_black_name: "BLACK",
-        key_white_name: "WHITE",
+def response_label_layout(font_small):
+    """The two response-label columns, as virus_task.response_label_layout()."""
+    line_gap = max(1, S(RESP_LABEL_LINE_GAP_BASE))
+    col_w = max(font_small.size(t)[0] for t in ("V-BLACK", "V-WHITE", "Press D", "Press J"))
+    block_h = 2 * font_small.get_height() + line_gap
+    top = HEIGHT - S(RESP_LABEL_BOTTOM_MARGIN_BASE) - block_h
+    inner = S(RESP_LABEL_INNER_X_BASE)
+    cx = WIDTH // 2
+    return {
+        "D": pygame.Rect(cx - inner - col_w, top, col_w, block_h),
+        "J": pygame.Rect(cx + inner, top, col_w, block_h),
+        "line_gap": line_gap,
     }
 
-    def label_and_color_for_key(key_name: str):
-        cat = meaning_by_key.get(key_name, "WHITE")
-        if cat == "BLACK":
-            return "V-BLACK", BLACK
-        else:
-            return "V-WHITE", WHITE
 
-    # Fixed spatial layout: D always left, J always right
-    left_key = "D"
-    right_key = "J"
-
-    left_top, left_col = label_and_color_for_key(left_key)
-    right_top, right_col = label_and_color_for_key(right_key)
-
-    left_bottom = "Press D"
-    right_bottom = "Press J"
-
-    lt_img = font_small.render(left_top, True, left_col)
-    lb_img = font_small.render(left_bottom, True, left_col)
-    rt_img = font_small.render(right_top, True, right_col)
-    rb_img = font_small.render(right_bottom, True, right_col)
-
-    col_gap = 80
-    line_gap = 4
-
-    left_w = max(lt_img.get_width(), lb_img.get_width())
-    right_w = max(rt_img.get_width(), rb_img.get_width())
-
-    total_w = left_w + col_gap + right_w
-    start_x = WIDTH // 2 - total_w // 2
-
-    y_top = y_pos
-    y_bottom = y_pos + font_small.get_height() + line_gap
-
-    # Left column (C)
-    screen.blit(lt_img, (start_x + (left_w - lt_img.get_width()) // 2, y_top))
-    screen.blit(lb_img, (start_x + (left_w - lb_img.get_width()) // 2, y_bottom))
-
-    # Right column (N)
-    right_x = start_x + left_w + col_gap
-    screen.blit(rt_img, (right_x + (right_w - rt_img.get_width()) // 2, y_top))
-    screen.blit(rb_img, (right_x + (right_w - rb_img.get_width()) // 2, y_bottom))
-    
-    # compute bounding rect for the two-column prompt
-    top_y = y_top
-    bottom_y = y_bottom + font_small.get_height()
-
-    rect = pygame.Rect(
-        start_x,
-        top_y,
-        total_w,
-        bottom_y - top_y
-    )
-
-    return rect
+def draw_trial_prompt_stacked(screen, font_small, key_black_name: str, key_white_name: str):
+    """Response labels as in the task (virus_task.draw_trial_prompt_stacked); returns the layout."""
+    lay = response_label_layout(font_small)
+    meaning_by_key = {key_black_name: "BLACK", key_white_name: "WHITE"}
+    for key in ("D", "J"):
+        black = meaning_by_key.get(key, "WHITE") == "BLACK"
+        colour = BLACK if black else WHITE
+        rect = lay[key]
+        top_img = font_small.render("V-BLACK" if black else "V-WHITE", True, colour)
+        bottom_img = font_small.render(f"Press {key}", True, colour)
+        screen.blit(top_img, top_img.get_rect(midtop=(rect.centerx, rect.top)))
+        screen.blit(bottom_img, bottom_img.get_rect(
+            midtop=(rect.centerx, rect.top + font_small.get_height() + lay["line_gap"])))
+    return lay
 
 
 def draw_aid_recommendation_top_center(

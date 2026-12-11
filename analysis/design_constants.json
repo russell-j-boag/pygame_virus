@@ -10,12 +10,16 @@
     "AID",
     "STIM",
     "TIMER",
-    "PROGRESS"
+    "PROGRESS",
+    "RESP_D",
+    "RESP_J"
   ],
   "aoi_pad_deg": 1.0,
   "aoi_shapes": {
     "AID": "RECTANGLE",
     "PROGRESS": "RECTANGLE",
+    "RESP_D": "RECTANGLE",
+    "RESP_J": "RECTANGLE",
     "STIM": "ELLIPSE",
     "TIMER": "RECTANGLE"
   },

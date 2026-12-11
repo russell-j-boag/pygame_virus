@@ -6,8 +6,8 @@ placeholders.
 ## Screen geometry (sets the visual-angle calculations)
 
 These set the pixels-per-degree conversion. That conversion sizes the 1° padding around each
-gaze region (aid banner, sample dish, timer, progress bar) and the minimum spacing between
-regions.
+gaze region (aid banner, sample dish, timer, progress bar, the two response labels) and the
+minimum spacing between regions.
 
 | Value | Placeholder | Lab value |
 |---|---|---|
@@ -16,10 +16,11 @@ regions.
 
 - Measure the visible image area, not the outer bezel.
 - Measure the viewing distance with the chin rest in its data-collection position.
-- The aid banner sits close above the dish: on a 16:9 screen the gap is about 1.5°, so the
-  AID and STIM regions are padded by about 0.75° instead of 1° (they can never overlap). If
-  1° matters for the analysis, the dish can be moved down (`DISH_CENTER_DY_BASE`); decide
-  before data collection, because it changes the display.
+- The layout is set for the placeholders (53 cm at 60 cm, 1920×1080): there every region keeps
+  the full 1° padding (aid banner to dish 2.1°; each response label's padded box 2.2° from
+  the dish). A smaller screen or a longer distance (more pixels per degree) shrinks the
+  aid-banner and dish padding first, never below what keeps the regions apart: e.g. 53 cm at
+  70 cm gives them 0.89°, 47.6 cm at 80 cm 0.70°. The validator prints the pads.
 
 ## EyeLink set-up
 
@@ -38,6 +39,14 @@ regions.
 - Instruction slide 2 says the camera is "below the display". That is right for the desktop
   mount; change the wording if a station uses the tower mount.
 - Validation recommendation (logged, not enforced): average error < 0.5°, maximum < 1.0°.
+- **Calibration area:** the task widens the target area vertically so the target rows bracket
+  every gaze region, from the aid banner at the top to the response labels at the bottom:
+  `calibration_area_proportion` and `validation_area_proportion` = 0.88 × 0.98 on a 16:9
+  screen (EyeLink default 0.88 × 0.83), so the top and bottom rows sit about 11 px from the
+  screen edges at 1920×1080. **Check on each mount that the tracker holds the pupil and the
+  corneal reflection at the bottom-edge targets** (and the top ones): look at the camera image
+  and the validation result for those points. If it cannot, tell the developer before data
+  collection; the area is logged per block in `_EYETRACKING.csv`.
 
 ## Two stations
 

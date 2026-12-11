@@ -343,7 +343,20 @@ def SP(x):  # scale padding/spacing; keeps ints
   
 # Base geometry
 DISH_RADIUS_BASE = 260
-DISH_CENTER_DY_BASE = 20   # dish centre sits this far below the screen centre (base px)
+# Dish centre this far below the screen centre (base px). Set so that, at the
+# 53 cm / 60 cm placeholder geometry at 1920x1080, the aid banner and the dish
+# are > 2 deg + 1 px apart (both AOIs keep the full 1 deg pad): ring at y 198-984.
+DISH_CENTER_DY_BASE = 34
+
+# Response labels ("V-BLACK / Press D" left, "V-WHITE / Press J" right, or the
+# flipped meanings): two columns at the bottom of the screen, under the dish
+# and spread apart, so each is its own AOI (RESP_D / RESP_J). Each column box
+# is the widest of its possible texts, so the AOIs do not depend on the key
+# mapping. At the placeholder geometry at 1920x1080 each label's 1 deg-padded
+# box stays > 2 deg from the dish circle (RESP and STIM padded AOIs > 1 deg apart).
+RESP_LABEL_BOTTOM_MARGIN_BASE = 8   # bottom of the label block above the screen bottom (base px)
+RESP_LABEL_LINE_GAP_BASE = 3        # between "V-BLACK" and "Press D" (base px)
+RESP_LABEL_INNER_X_BASE = 224       # screen centre to each column's inner edge (base px)
 DOT_RADIUS_BASE  = 3
 N_DOTS = 3600
 DOT_ALPHA = 255  # 0–255 (lower = more transparent)
@@ -453,14 +466,23 @@ VIEW_DISTANCE_CM = VIEW_DISTANCE_CM_DEFAULT
 # AOIs (static: nothing moves between areas during a trial): AID = the aid
 # banner ("AID JUDGES:" + the widest of BLACK / WHITE / #####), STIM = the
 # sample dish (a circle, IAREA ELLIPSE), TIMER = the countdown at its widest,
-# PROGRESS = progress bar + "Samples left" label. Each is padded by
-# AOI_PAD_DEG, or by just under half the gap to its nearest neighbour where
-# that is smaller (the aid banner sits less than 2 deg above the dish), so the
-# padded AOIs never overlap.
+# PROGRESS = progress bar + "Samples left" label, RESP_D / RESP_J = the left
+# (D) and right (J) response-label columns. Each is padded by AOI_PAD_DEG, or
+# by just under half the gap to its nearest neighbour where that is smaller
+# (other screen geometries), so the padded AOIs never overlap. Padded boxes
+# may run past the screen edge (TIMER, PROGRESS, RESP_D, RESP_J); they are
+# logged unclipped.
 AOI_PAD_DEG = 1.0
 AOI_MIN_SEPARATION_PX = 1.0
-AOI_NAMES = ("AID", "STIM", "TIMER", "PROGRESS")
-AOI_SHAPES = {"AID": "RECTANGLE", "STIM": "ELLIPSE", "TIMER": "RECTANGLE", "PROGRESS": "RECTANGLE"}
+AOI_NAMES = ("AID", "STIM", "TIMER", "PROGRESS", "RESP_D", "RESP_J")
+AOI_SHAPES = {"AID": "RECTANGLE", "STIM": "ELLIPSE", "TIMER": "RECTANGLE", "PROGRESS": "RECTANGLE",
+              "RESP_D": "RECTANGLE", "RESP_J": "RECTANGLE"}
+# EyeLink calibration / validation target area (fraction of the screen, x y,
+# centred). x keeps the EyeLink default; y is widened at launch so the target
+# rows bracket every AOI's content (aid banner at the top, response labels at
+# the bottom): see calibration_area_proportion().
+CALIBRATION_AREA_X = 0.88
+CALIBRATION_AREA_Y_DEFAULT = 0.83
 AOI_PARTS = ("x", "y", "w", "h", "pad")      # padded bounding box (px) and the pad used (px)
 DISH_RING_OUTSET = 3                        # draw_petri_dish: the ring reaches DISH_RADIUS + 3
 SHOW_AOIS = False                           # --show-aois (development only): outline the padded AOIs
@@ -2365,69 +2387,50 @@ def fixation_cross_screen(screen, clock, ms, clock_fn=None):
     return {"onset_s": onset_s}
 
 
-def draw_trial_prompt_stacked(screen, font_small, y_pos, key_black_name: str, key_white_name: str):
+def response_label_layout(font_small):
+    """The two response-label columns: {"D": rect, "J": rect, "line_gap": px}.
+
+    D's column is always on the left and J's on the right, at the bottom of the
+    screen, each the width of its widest possible text (V-BLACK, V-WHITE,
+    Press D, Press J) so the layout does not depend on the key mapping.
     """
-    Bottom prompt, always laid out as:
-
-        (LEFT COLUMN)                 (RIGHT COLUMN)
-        key D meaning label           key J meaning label
-        Press D                       Press J
-
-    But the meaning (V-BLACK vs V-WHITE) + text colour (black vs white)
-    follows the participant-specific key mapping:
-      - whichever key maps to BLACK is rendered in BLACK
-      - whichever key maps to WHITE is rendered in WHITE
-    """
-
-    # Mapping from key-name -> category
-    # (key_black_name is either "D" or "J"; key_white_name is the other)
-    meaning_by_key = {
-        key_black_name: "BLACK",
-        key_white_name: "WHITE",
+    line_gap = max(1, S(RESP_LABEL_LINE_GAP_BASE))
+    col_w = max(font_small.size(t)[0] for t in ("V-BLACK", "V-WHITE", "Press D", "Press J"))
+    block_h = 2 * font_small.get_height() + line_gap
+    top = HEIGHT - S(RESP_LABEL_BOTTOM_MARGIN_BASE) - block_h
+    inner = S(RESP_LABEL_INNER_X_BASE)
+    cx = WIDTH // 2
+    return {
+        "D": pygame.Rect(cx - inner - col_w, top, col_w, block_h),
+        "J": pygame.Rect(cx + inner, top, col_w, block_h),
+        "line_gap": line_gap,
     }
 
-    def label_and_color_for_key(key_name: str):
-        cat = meaning_by_key.get(key_name, "WHITE")
-        if cat == "BLACK":
-            return "V-BLACK", BLACK
-        else:
-            return "V-WHITE", WHITE
 
-    # Fixed spatial layout: D always left, J always right
-    left_key = "D"
-    right_key = "J"
+def draw_trial_prompt_stacked(screen, font_small, key_black_name: str, key_white_name: str):
+    """
+    Response labels, always laid out as:
 
-    left_top, left_col = label_and_color_for_key(left_key)
-    right_top, right_col = label_and_color_for_key(right_key)
+        (LEFT COLUMN, key D)          (RIGHT COLUMN, key J)
+        meaning (V-BLACK / V-WHITE)   meaning
+        Press D                       Press J
 
-    left_bottom = "Press D"
-    right_bottom = "Press J"
-
-    lt_img = font_small.render(left_top, True, left_col)
-    lb_img = font_small.render(left_bottom, True, left_col)
-    rt_img = font_small.render(right_top, True, right_col)
-    rb_img = font_small.render(right_bottom, True, right_col)
-
-    col_gap = 80
-    line_gap = 4
-
-    left_w = max(lt_img.get_width(), lb_img.get_width())
-    right_w = max(rt_img.get_width(), rb_img.get_width())
-
-    total_w = left_w + col_gap + right_w
-    start_x = WIDTH // 2 - total_w // 2
-
-    y_top = y_pos
-    y_bottom = y_pos + font_small.get_height() + line_gap
-
-    # Left column (D)
-    screen.blit(lt_img, (start_x + (left_w - lt_img.get_width()) // 2, y_top))
-    screen.blit(lb_img, (start_x + (left_w - lb_img.get_width()) // 2, y_bottom))
-
-    # Right column (J)
-    right_x = start_x + left_w + col_gap
-    screen.blit(rt_img, (right_x + (right_w - rt_img.get_width()) // 2, y_top))
-    screen.blit(rb_img, (right_x + (right_w - rb_img.get_width()) // 2, y_bottom))
+    at the positions of response_label_layout(). The meaning (V-BLACK vs
+    V-WHITE) and the text colour (black vs white) follow the participant's key
+    mapping. Returns the layout.
+    """
+    lay = response_label_layout(font_small)
+    meaning_by_key = {key_black_name: "BLACK", key_white_name: "WHITE"}
+    for key in ("D", "J"):
+        black = meaning_by_key.get(key, "WHITE") == "BLACK"
+        colour = BLACK if black else WHITE
+        rect = lay[key]
+        top_img = font_small.render("V-BLACK" if black else "V-WHITE", True, colour)
+        bottom_img = font_small.render(f"Press {key}", True, colour)
+        screen.blit(top_img, top_img.get_rect(midtop=(rect.centerx, rect.top)))
+        screen.blit(bottom_img, bottom_img.get_rect(
+            midtop=(rect.centerx, rect.top + font_small.get_height() + lay["line_gap"])))
+    return lay
 
 
 def _round_half_up(x: float) -> int:
@@ -2611,11 +2614,14 @@ def aoi_regions_unpadded(fonts):
     label_w = max(fonts["small"].size(f"Samples left: {n}")[0] for n in range(1, max_n + 1))
     bar = (WIDTH - PB_PAD - PB_W, PB_PAD, PB_W, PB_H)
     label = (WIDTH - PB_PAD - PB_W, PB_PAD + PB_H + 6, label_w, fonts["small"].get_height())
+    resp = response_label_layout(fonts["small"])
     return {
         "AID": _union(*banner),
         "STIM": (center[0] - r, center[1] - r, 2 * r, 2 * r),
         "TIMER": (PB_PAD, PB_PAD, timer_w, fonts["body"].get_height()),
         "PROGRESS": _union(bar, label),
+        "RESP_D": tuple(resp["D"]),
+        "RESP_J": tuple(resp["J"]),
     }
 
 
@@ -2664,6 +2670,22 @@ def aois_separated(layout, min_gap=0.5):
     """Every pair of padded AOIs is more than ``min_gap`` px apart (exact shapes)."""
     return all(aoi_gap(p, layout[p][:4], q, layout[q][:4]) > min_gap
                for i, p in enumerate(AOI_NAMES) for q in AOI_NAMES[i + 1:])
+
+
+def calibration_area_proportion(layout=None):
+    """(x, y) for calibration_area_proportion / validation_area_proportion.
+
+    y is the smallest multiple of 0.01 (at least the EyeLink default) whose
+    target rows, centred on the screen, bracket every AOI's content vertically
+    (the padded AOI less its pad). Without an AOI layout: the EyeLink default.
+    """
+    layout = AOI_LAYOUT if layout is None else layout
+    if not layout:
+        return CALIBRATION_AREA_X, CALIBRATION_AREA_Y_DEFAULT
+    half = HEIGHT / 2.0
+    reach = max(max(half - (y + pad), (y + h - pad) - half) for x, y, w, h, pad in layout.values())
+    y_prop = min(1.0, max(CALIBRATION_AREA_Y_DEFAULT, math.ceil(round(reach / half * 100.0, 6)) / 100.0))
+    return CALIBRATION_AREA_X, y_prop
 
 
 def configure_aoi_layout(fonts):
@@ -3038,13 +3060,7 @@ def draw_trial_frame(screen, dot_layer, dots, center, aid_payload, ui_payload, m
         pygame.draw.circle(dot_layer, (r, g, b, DOT_ALPHA), (x, y), DOT_RADIUS)
     screen.blit(dot_layer, (0, 0))
 
-    draw_trial_prompt_stacked(
-        screen,
-        fonts["small"],
-        HEIGHT - S(80),
-        key_names["black"],
-        key_names["white"],
-    )
+    draw_trial_prompt_stacked(screen, fonts["small"], key_names["black"], key_names["white"])
 
     if aid_payload["mode"] == "automation":
         draw_aid_recommendation_top_center(
@@ -3388,7 +3404,7 @@ def trial_outcome(response, correct):
     return "too_slow" if response == "TIMEOUT" else ("correct" if correct else "incorrect")
 
 
-def et_trial_vars(block_cfg, et_context, trial_data, outcome, aoi_fields):
+def et_trial_vars(block_cfg, et_context, trial_data, outcome, aoi_fields, keymap=None):
     """!V TRIAL_VAR name/value pairs for Data Viewer (and the simulated tracker)."""
     aided = bool(block_cfg["AUTOMATION_ON"])
     rt_s = trial_data.get("rt_s")
@@ -3404,6 +3420,8 @@ def et_trial_vars(block_cfg, et_context, trial_data, outcome, aoi_fields):
         ("aid_label", trial_data["aid_label"] if aided else "NONE"),
         ("aid_correct", int(bool(trial_data["aid_correct"])) if aided else "NA"),
         ("response", trial_data["response"]),
+        ("response_key", {"BLACK": (keymap or {}).get("key_black_name"),
+                          "WHITE": (keymap or {}).get("key_white_name")}.get(trial_data["response"]) or "NA"),
         ("rt_ms", "NA" if rt_s is None else f"{rt_s * 1000.0:.3f}"),
         ("outcome", outcome),
         ("stim_lum_diff_pct", "NA" if lum is None else lum),
@@ -3477,7 +3495,7 @@ def run_single_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg,
             x, y, w, h = AOI_LAYOUT[name][:4]
             tracker.message(f"!V IAREA {AOI_SHAPES[name]} {i} {int(round(x))} {int(round(y))} "
                             f"{int(round(x + w))} {int(round(y + h))} {name}", timing.now() - onset_s)
-    for name, value in et_trial_vars(block_cfg, et_context, trial_data, outcome, aoi_fields):
+    for name, value in et_trial_vars(block_cfg, et_context, trial_data, outcome, aoi_fields, keymap):
         tracker.trial_var(name, value)
     tracker.message(f"TRIAL_RESULT {({'correct': 1, 'incorrect': 0}).get(outcome, -1)}")
     tracker.stop_recording()
@@ -3716,7 +3734,8 @@ def main():
 
 def et_geometry():
     return {"screen_width_cm": SCREEN_WIDTH_CM, "view_distance_cm": VIEW_DISTANCE_CM,
-            "px_per_deg": round(current_px_per_deg(), 4), "fixation_xy": dish_center()}
+            "px_per_deg": round(current_px_per_deg(), 4), "fixation_xy": dish_center(),
+            "calibration_area_proportion": calibration_area_proportion()}
 
 
 def et_block_paths(output_dir, participant_id, run_timestamp, block_idx, block_name):

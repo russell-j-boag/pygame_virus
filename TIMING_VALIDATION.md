@@ -219,7 +219,10 @@ EyeLink and the AOIs share one coordinate space.
 **Calibration and validation.** Before the first block of every launch the
 camera-setup screen appears on the task display (task grey with the brightness
 disc): Enter shows the camera image on the Display PC, C calibrates (9 points,
-HV9), V validates, Esc returns. Aim for a validation of **average error < 0.5° and
+HV9, spread over 0.88 × 0.98 of the screen so the top and bottom rows bracket the aid
+banner and the response labels), V validates, Esc returns. Watch the bottom-row
+targets: the camera must keep the pupil and corneal reflection there
+(`BEFORE_DATA_COLLECTION.md`). Aim for a validation of **average error < 0.5° and
 maximum < 1.0°** (recommended, not enforced: the result is logged in
 `_EYETRACKING.csv` and printed by the validator). Before each later block the
 experimenter screen offers C = recalibrate or Enter = continue; a drift check at

@@ -536,8 +536,33 @@ pads <- d %>% group_by(screen = paste0(screen_width_px, "x", screen_height_px), 
                        distance_cm = view_distance_cm) %>%
   summarise(across(all_of(paste0("aoi_", aoi_lower, "_pad")), ~ round(first(.x) / first(px_per_deg), 3)),
             .groups = "drop")
-info("AOI pads in deg (AID / STIM capped below 1 deg by their gap):")
+info("AOI pads in deg (below 1 deg only where two AOIs are < 2 deg + 1 px apart):")
 print(as.data.frame(pads), row.names = FALSE)
+# EyeLink calibration / validation targets bracket every AOI's content vertically
+if (exists("tb") && nrow(tb) && "calibration_area_proportion" %in% names(tb)) {
+  content <- d %>% mutate(top = Reduce(pmin, lapply(raw, function(a) a$y)),
+                          bottom = Reduce(pmax, lapply(raw, function(a) a$y + a$h))) %>%
+    group_by(participant_id, run_timestamp) %>%
+    summarise(height = first(screen_height_px), top = min(top), bottom = max(bottom), .groups = "drop")
+  cal <- tb %>% filter(et_mode != "none") %>%
+    distinct(participant_id, run_timestamp, calibration_area_proportion, validation_area_proportion) %>%
+    inner_join(content, by = c("participant_id", "run_timestamp")) %>%
+    mutate(y_prop = num(sub("^\\S+\\s+", "", calibration_area_proportion)),
+           target_top = height / 2 * (1 - y_prop), target_bottom = height / 2 * (1 + y_prop))
+  if (nrow(cal)) {
+    check(all(cal$calibration_area_proportion == cal$validation_area_proportion),
+          "validation area == calibration area")
+    check(all(cal$target_top <= cal$top + 1e-6 & cal$target_bottom >= cal$bottom - 1e-6),
+          "calibration target rows bracket every AOI vertically",
+          sprintf("p%d %s: targets y %.1f-%.1f, AOIs %.1f-%.1f", cal$participant_id, cal$run_timestamp,
+                  cal$target_top, cal$target_bottom, cal$top, cal$bottom)[!(cal$target_top <= cal$top + 1e-6 &
+                                                                            cal$target_bottom >= cal$bottom - 1e-6)])
+    info("calibration / validation area (x y): %s; target rows at y %s; AOI content y %s",
+         paste(unique(cal$calibration_area_proportion), collapse = ", "),
+         paste(unique(sprintf("%.1f-%.1f", cal$target_top, cal$target_bottom)), collapse = ", "),
+         paste(unique(sprintf("%.1f-%.1f", cal$top, cal$bottom)), collapse = ", "))
+  }
+}
 
 # ---------------------------------------------------------------------------
 section("Report only: RT200 rule, timeouts, ignored presses, readout delay, accuracy")

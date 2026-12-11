@@ -66,7 +66,7 @@ ET_COLUMNS <- c(
   "et_clock_tracker_ms", "et_clock_gap_ms", "et_onset_tracker_ms", "et_msg_max_send_ms", "et_n_msgs_in_window"
 )
 # Screen geometry and padded AOIs (x, y, w, h = bounding box px; pad px). STIM is a circle.
-AOI_NAMES <- c("aid", "stim", "timer", "progress")
+AOI_NAMES <- c("aid", "stim", "timer", "progress", "resp_d", "resp_j")
 GEOMETRY_COLUMNS <- c(
   "screen_width_px", "screen_height_px", "screen_width_cm", "view_distance_cm", "px_per_deg", "aoi_pad_deg",
   as.vector(t(outer(paste0("aoi_", AOI_NAMES, "_"), c("x", "y", "w", "h", "pad"), paste0)))

@@ -3,7 +3,7 @@
 Ported from the ATC eye-tracking task (pygame_eye_tracking, 31bf263); the
 tracker side is unchanged. The simulated tracker is generalised to this task's
 areas of interest: a static elliptical STIM (the sample dish) and rectangular
-AID / TIMER / PROGRESS areas (IAREA RECTANGLE or ELLIPSE messages).
+AID / TIMER / PROGRESS / RESP_D / RESP_J areas (IAREA RECTANGLE or ELLIPSE messages).
 
 One interface, four backends, selected with ``--eyetracker`` (R: ``eyetracker``):
 
@@ -52,6 +52,7 @@ ET_MODES = ("eyelink", "dummy", "simulated", "none")
 DEFAULT_EYELINK_IP = "100.1.1.1"
 SAMPLE_RATE_HZ = 1000
 CALIBRATION_TYPE = "HV9"
+CALIBRATION_AREA_DEFAULT = (0.88, 0.83)   # EyeLink default calibration / validation area (x, y)
 PUPIL_MODE = "AREA"                 # EyeLink default (pupil_size_diameter = NO)
 PREROLL_S = 0.100                   # recording starts this long before the fixation cross
 POSTROLL_S = 0.100                  # and stops this long after the feedback screen ends
@@ -74,7 +75,8 @@ ET_BLOCK_FIELDS = (
     "calibration_done", "calibration_result", "validation_avg_err_deg", "validation_max_err_deg",
     "validation_eye", "validation_meets_recommendation", "validation_message",
     "drift_check_status", "drift_check_message",
-    "sample_rate_hz", "eye_tracked", "pupil_mode", "calibration_type", "screen_pixel_coords",
+    "sample_rate_hz", "eye_tracked", "pupil_mode", "calibration_type", "calibration_area_proportion",
+    "validation_area_proportion", "screen_pixel_coords",
     "screen_width_cm", "view_distance_cm", "px_per_deg", "tracker_version", "eyelink_ip",
     "n_trials_recorded", "blocking_calls_in_window", "logged_utc",
 )
@@ -166,12 +168,23 @@ def meets_recommendation(avg, mx) -> str:
         return ""
 
 
+def area_text(area) -> str:
+    return f"{float(area[0]):.2f} {float(area[1]):.2f}"
+
+
 def setup_commands(width: int, height: int, *, sample_rate: int = SAMPLE_RATE_HZ,
-                   calibration_type: str = CALIBRATION_TYPE) -> List[str]:
-    """Tracker configuration sent at connect (the SCALED surface is the pixel space)."""
+                   calibration_type: str = CALIBRATION_TYPE,
+                   calibration_area=CALIBRATION_AREA_DEFAULT) -> List[str]:
+    """Tracker configuration sent at connect (the SCALED surface is the pixel space).
+
+    calibration_area: (x, y) fraction of the screen spanned by the calibration and
+    validation targets, centred (the task widens y so the targets bracket its AOIs).
+    """
     return [
         f"screen_pixel_coords = 0 0 {int(width) - 1} {int(height) - 1}",
         f"calibration_type = {calibration_type}",
+        f"calibration_area_proportion = {area_text(calibration_area)}",
+        f"validation_area_proportion = {area_text(calibration_area)}",
         f"sample_rate {int(sample_rate)}",
         "pupil_size_diameter = NO",          # record pupil AREA (EyeLink default)
         "file_event_filter = LEFT,RIGHT,FIXATION,SACCADE,BLINK,MESSAGE,BUTTON,INPUT",
@@ -304,6 +317,10 @@ class BaseTracker:
     def close_session(self):
         self.session_open = False
 
+    def calibration_area(self) -> Tuple[float, float]:
+        area = self.geometry.get("calibration_area_proportion") if hasattr(self, "geometry") else None
+        return tuple(float(v) for v in area) if area else CALIBRATION_AREA_DEFAULT
+
     def edf_file_for_rows(self) -> str:
         return os.path.basename(self.edf_local_path) if self.edf_local_path else ""
 
@@ -313,6 +330,8 @@ class BaseTracker:
             "et_mode": self.mode, "sample_rate_hz": SAMPLE_RATE_HZ if self.mode != "none" else "",
             "eye_tracked": self.eye_tracked, "pupil_mode": PUPIL_MODE if self.mode != "none" else "",
             "calibration_type": CALIBRATION_TYPE if self.mode != "none" else "",
+            "calibration_area_proportion": area_text(self.calibration_area()) if self.mode != "none" else "",
+            "validation_area_proportion": area_text(self.calibration_area()) if self.mode != "none" else "",
             "screen_pixel_coords": f"0 0 {w - 1} {h - 1}" if w else "",
             "tracker_version": self.tracker_version, "eyelink_ip": self.ip,
             "screen_width_cm": self.geometry.get("screen_width_cm", ""),
@@ -330,7 +349,7 @@ class NullTracker(BaseTracker):
 # ---------------------------------------------------------------- simulated
 
 # Virus task AOIs (python/virus_task.py AOI_NAMES): STIM is the sample dish.
-SIM_AOI_NAMES = ("AID", "STIM", "TIMER", "PROGRESS")
+SIM_AOI_NAMES = ("AID", "STIM", "TIMER", "PROGRESS", "RESP_D", "RESP_J")
 SIM_STIM_AOIS = ("STIM",)
 
 
@@ -398,7 +417,7 @@ class SimulatedTracker(BaseTracker):
         super().open_session(screen_size, geometry)
         with self._blocking("open_session"):
             self.tracker_ms_at(self.clock_fn())
-            self.commands = setup_commands(*self.screen_size)
+            self.commands = setup_commands(*self.screen_size, calibration_area=self.calibration_area())
 
     def open_block_file(self, host_name, local_path, preamble=""):
         with self._blocking("open_block_file"):
@@ -651,6 +670,7 @@ class SimulatedTracker(BaseTracker):
         out = {"et_trialid": trialid, "onset_ms": onset, "end_ms": end, "block": tvars.get("block", ""),
                "first_fix_latency_aid_ms": None,
                **{f"dwell_{n.lower()}_ms": 0 for n in aoi_names},
+               "dwell_resp_chosen_ms": None, "dwell_resp_other_ms": None,
                "n_transitions_aid_stim": 0, "n_blinks": 0,
                "pupil_baseline": None, "pupil_mean": None}
         if onset is None or end is None:
@@ -670,6 +690,11 @@ class SimulatedTracker(BaseTracker):
                 if seq and seq[-1] != cat:
                     out["n_transitions_aid_stim"] += 1
                 seq.append(cat)
+        key = tvars.get("response_key", "NA")
+        if key in ("D", "J") and "RESP_D" in aoi_names and "RESP_J" in aoi_names:
+            other = "J" if key == "D" else "D"
+            out["dwell_resp_chosen_ms"] = out[f"dwell_resp_{key.lower()}_ms"]
+            out["dwell_resp_other_ms"] = out[f"dwell_resp_{other.lower()}_ms"]
         base = [p for ts, p in samples if onset - 200 <= ts < onset and p is not None]
         win = [p for ts, p in samples if onset <= ts < end and p is not None]
         out["pupil_baseline"] = sum(base) / len(base) if base else None
@@ -741,7 +766,7 @@ class PylinkTracker(BaseTracker):
                     raise EyeTrackerError(f"EyeLink at {self.ip} is not connected (isConnected() = "
                                           f"{self.el.isConnected()}).")
             w, h = self.screen_size
-            for cmd in setup_commands(w, h):
+            for cmd in setup_commands(w, h, calibration_area=self.calibration_area()):
                 self.el.sendCommand(cmd)
             self.el.sendMessage(display_coords_message(w, h))
             try:
@@ -776,7 +801,7 @@ class PylinkTracker(BaseTracker):
             if preamble:
                 self.el.sendCommand(f"add_file_preamble_text '{preamble}'")
             w, h = self.screen_size
-            for cmd in setup_commands(w, h):
+            for cmd in setup_commands(w, h, calibration_area=self.calibration_area()):
                 self.el.sendCommand(cmd)
             self.el.sendMessage(display_coords_message(w, h))
 

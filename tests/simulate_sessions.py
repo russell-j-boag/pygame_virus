@@ -104,7 +104,8 @@ GT_FIELDS = (
 )
 GAZE_TRUTH_FIELDS = ("participant_id", "edf_file", "et_trialid", "block", "onset_ms", "end_ms",
                      "first_fix_latency_aid_ms", "dwell_aid_ms", "dwell_stim_ms", "dwell_timer_ms",
-                     "dwell_progress_ms", "n_transitions_aid_stim", "n_blinks", "pupil_baseline", "pupil_mean")
+                     "dwell_progress_ms", "dwell_resp_d_ms", "dwell_resp_j_ms", "dwell_resp_chosen_ms",
+                     "dwell_resp_other_ms", "n_transitions_aid_stim", "n_blinks", "pupil_baseline", "pupil_mean")
 
 
 @dataclasses.dataclass

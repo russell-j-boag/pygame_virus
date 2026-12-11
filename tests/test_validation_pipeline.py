@@ -172,6 +172,13 @@ class PilotChainTests(unittest.TestCase):
         def luminance(rows):
             rows[80]["stim_lum_diff_pct"] = str(float(rows[80]["stim_lum_diff_pct"]) + 0.5)
 
+        def label_on_dish(rows):
+            rows[90]["aoi_resp_d_y"] = str(float(rows[90]["aoi_resp_d_y"]) - 150)
+
+        def default_calibration_area(blocks):     # data_virus_tracker_blocks.csv
+            for b in blocks:
+                b["calibration_area_proportion"] = b["validation_area_proportion"] = "0.88 0.83"
+
         for mutate, expect in ((shift_rt, "rt_s == response_timestamp_s - stimulus_onset_s"),
                                (wrong_correct, "correct == (response == stimulus)"),
                                (drop_trial, "global_trial contiguous"),
@@ -179,8 +186,11 @@ class PilotChainTests(unittest.TestCase):
                                (message_in_window, "one message (STIM_ONSET) inside each response window"),
                                (staircase_step, "staircase replayed exactly"),
                                (aid_schedule, "aid-correct count == round(n x accuracy)"),
-                               (luminance, "stim_lum_diff_pct == 100 x (stim_mean_lum / lum_ref_5050 - 1)")):
-            run = self.validate(self.corrupted(mutate), "--allow-dummy-display", "--expect-pilot")
+                               (luminance, "stim_lum_diff_pct == 100 x (stim_mean_lum / lum_ref_5050 - 1)"),
+                               (label_on_dish, "padded STIM and RESP_D never overlap"),
+                               (default_calibration_area, "calibration target rows bracket every AOI vertically")):
+            name = "data_virus_tracker_blocks.csv" if mutate is default_calibration_area else "data_virus_all.csv"
+            run = self.validate(self.corrupted(mutate, name), "--allow-dummy-display", "--expect-pilot")
             self.assertEqual(run.returncode, 1, mutate.__name__)
             failed = [line for line in run.stdout.splitlines() if line.startswith("  FAIL  ")]
             self.assertTrue(any(expect in line for line in failed), (mutate.__name__, failed))

@@ -62,7 +62,9 @@ of effort, and every trial records how bright its sample actually was.
   reached), `dummy` (pylink's dummy mode), `simulated` (no pylink; Mac pilots and
   tests; writes a synthetic `.asc` per block) or `none`.
 - Each launch: connect, camera set-up + calibration (HV9) + validation before
-  its first block, then before each later block an experimenter screen
+  its first block (target area widened vertically so the target rows bracket
+  every AOI: `calibration_area_proportion` / `validation_area_proportion`
+  0.88 × 0.98 at 16:9, logged per block), then before each later block an experimenter screen
   (C = recalibrate, Enter = continue) and a drift check at the dish centre.
   Calibration graphics are drawn on the task grey with the brightness disc.
   One EDF per block (Host PC name: block letter + launch time in base 36),
@@ -82,13 +84,17 @@ of effort, and every trial records how bright its sample actually was.
   time is logged (`et_msg_max_send_ms`). RT is unchanged (native key timestamp −
   onset).
 - **Areas of interest** (static): `AID` (the aid banner, at its widest label),
-  `STIM` (the sample dish, a circle), `TIMER` (countdown) and `PROGRESS`
-  (progress bar + "Samples left"). Each is padded by 1° of visual angle (px/deg
-  from `--screen-width-cm` / `--view-distance-cm` and the window width), or by
-  just under half the gap to its nearest neighbour where that is smaller, so the
-  padded AOIs never overlap. The aid banner sits about 1.5° above the dish on a
-  16:9 screen, so AID and STIM are padded by about 0.75° (TIMER and PROGRESS keep
-  1°). Every trial row logs the padded boxes and pads (`aoi_<name>_{x,y,w,h,pad}`);
+  `STIM` (the sample dish, a circle), `TIMER` (countdown), `PROGRESS`
+  (progress bar + "Samples left"), and `RESP_D` / `RESP_J` (the response-label
+  columns: D's on the left, J's on the right, at the bottom of the screen under
+  the dish). Each is padded by 1° of visual angle (px/deg from
+  `--screen-width-cm` / `--view-distance-cm` and the window width), or by just
+  under half the gap to its nearest neighbour where that is smaller, so the
+  padded AOIs never overlap. The layout is set for the placeholder geometry
+  (53 cm wide at 60 cm, 1920×1080): the dish sits 2.1° below the aid banner and
+  each label's padded box is 2.2° from the dish, so every AOI keeps the full
+  1°. Padded boxes at the screen edge run past it (logged unclipped). Every
+  trial row logs the padded boxes and pads (`aoi_<name>_{x,y,w,h,pad}`);
   `--show-aois` outlines them (development only).
 
 ## Running
@@ -150,7 +156,8 @@ relax this for pilots and simulations).
 `gaze_measures.py` reads ASC files: convert each EDF on the lab PC with
 `edf2asc -y <file>.edf` (EyeLink Developers Kit or Data Viewer). Measures per
 response window: first fixation latency to the aid, dwell on AID / STIM / TIMER /
-PROGRESS (ms and proportions), aid ↔ sample transitions, blinks, and mean pupil
+PROGRESS / RESP_D / RESP_J (ms and proportions), dwell on the label of the key
+pressed vs the other label, aid ↔ sample transitions, blinks, and mean pupil
 area baseline-corrected to the last 200 ms of the fixation cross, with the
 trial's `stim_lum_diff_pct` alongside.
 
