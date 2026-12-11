@@ -262,7 +262,7 @@ class TaskIntegrationTests(unittest.TestCase):
     def test_design_and_complete_twelve_participant_cycle(self):
         self.assertEqual(task.TRIAL_DEADLINE_MS, 10000)
         self.assertEqual([(b["name"], b["N_TRIALS"]) for b in task.BLOCKS],
-                         [("CALIBRATION", 300), ("MANUAL", 500), ("AUTOMATION1", 500), ("AUTOMATION2", 500)])
+                         [("CALIBRATION", 300), ("MANUAL", 200), ("AUTOMATION1", 200), ("AUTOMATION2", 200)])
         self.assertEqual(task.BLOCKS[0]["TARGET_ACC"], .80)
         assignments = []
         for pid in range(1, 25):
