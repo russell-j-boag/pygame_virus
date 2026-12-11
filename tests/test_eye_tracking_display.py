@@ -134,9 +134,7 @@ def render_frames(w, h, n_reps=2, seed=3):
         add(f"feedback {msg}")
     task.draw_press_any_key_state(screen, fonts["body"])
     add("press any key")
-    task.draw_et_operator_state(screen, fonts["body"], ["Eye tracker check", "",
-                                                        "Experimenter: press C to recalibrate the eye tracker,",
-                                                        "or ENTER to continue to the drift check."])
+    task.draw_et_operator_state(screen, fonts["body"], list(task.ET_OPERATOR_LINES))
     add("eye-tracker check")
     disp = calibration_display(screen, task.current_px_per_deg() if task.AOI_LAYOUT else 37.9)
     disp.draw_cal_target(*task.dish_center())
@@ -284,6 +282,12 @@ class StimulusLuminanceTests(unittest.TestCase):
         self.assertEqual(tuple(screen.get_at((cx + task.DISH_RADIUS // 2, cy + task.DISH_RADIUS // 2)))[:3],
                          task.BRIGHTNESS_DISC_COLOR)
         self.assertEqual(tuple(screen.get_at((5, 5)))[:3], task.BG)
+
+    def test_operator_text_fits_inside_the_disc(self):
+        for w, h in ((1280, 720), (1920, 1080), (1512, 982)):
+            _, fonts = setup(w, h)
+            widest = max(fonts["body"].size(line)[0] for line in task.ET_OPERATOR_LINES)
+            self.assertLess(widest, 1.8 * task.DISH_RADIUS, (w, h))
 
     def test_luminance_fields_are_empty_before_calibration(self):
         saved = task.LUM_REF_DISH

@@ -3728,14 +3728,18 @@ def eyetracking_csv_path(output_dir, participant_id, run_timestamp):
     return os.path.join(output_dir, f"results_p{participant_id:03d}_{run_timestamp}_EYETRACKING.csv")
 
 
+# Lines kept short enough to sit inside the brightness disc.
+ET_OPERATOR_LINES = (
+    "Eye tracker check",
+    "",
+    "Experimenter: press C to recalibrate,",
+    "or ENTER to continue to the drift check.",
+)
+
+
 def run_et_operator_screen(screen, clock, font, block_name):
     """Before blocks 2+: the experimenter recalibrates (C) or goes on to the drift check (Enter / Space)."""
-    lines = [
-        "Eye tracker check",
-        "",
-        "Experimenter: press C to recalibrate the eye tracker,",
-        "or ENTER to continue to the drift check.",
-    ]
+    lines = list(ET_OPERATOR_LINES)
     while True:
         clock.tick(FPS)
         for event in pygame.event.get():
