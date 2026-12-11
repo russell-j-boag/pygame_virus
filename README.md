@@ -1,4 +1,4 @@
-# pygame_virus
+# pygame_virus — eye-tracking version (Semester 1 2027)
 
 Experimental task built in Pygame for studying decision-making and automation use. 
 Based on Bartlett & McCarley RDC task.
@@ -13,22 +13,12 @@ Based on Bartlett & McCarley RDC task.
 - Run `0-setup_pygame.R` to install Python, Pygame, and `psychtoolbox==3.0.22.2` in `r-pygame`
 - Use `1-run_virus_task.R` to launch task and pre-task instructions using the helper functions
 
-## Semester 1 2026 source archive
+## Provenance
 
-The pre-fix task source is preserved in
-[source_archives/semester1_2026](source_archives/semester1_2026/README.md).
-No existing base-Virus source ZIP was found locally or in Git history, so this
-archive was reconstructed from the exact source at pre-fix commit `a458ece4b93a`.
-Its manifest records the provenance and ZIP/member checksums. It retains the
-historical response-timing implementation; it is not an original distributed
-ZIP or independent evidence of the installation on every collection computer.
-
-Future bundles must be built from current repository source and use
-`rt_timing_version = ptb_queue_flip_v1`. Include `python/response_timing.py`,
-`python/check_response_timing.py`, the updated task and dependency setup, and
-the normal launcher, helpers, project file, instructions and fonts. Include the
-current timing setup and validation guidance below. Use a distinct release name
-and source manifest; preserve the Semester 1 archive unchanged.
+This branch (`eye_tracking`) starts from `pygame_virus@main` (`e0aabbf`).
+The Semester 1 2026 source archive, participant audit, linear models,
+validation records and analysis scripts stay on `main`; they are not part of
+this branch.
 
 ## Response timing
 
@@ -98,26 +88,10 @@ The software tests cover onset/deadline boundaries, held keys and repeats,
 preparation delays, first-response selection, both mappings, all blocks and
 transparency settings, signed advice timing, cleanup, and actual R collation of
 synthetic historical/new exports. They do not read or regenerate participant
-data. The macOS native preflight and a headless rendering smoke check are
-recorded in `validation/response_timing/`. Physical-keypress interactive checks
+data. Physical-keypress interactive checks
 and native Windows checks remain to be completed on collection machines.
 Preflight and simulated tests do not establish physical screen-to-keypress
 accuracy within ±1 ms; that requires hardware measurement.
-
-## Participant exclusion audit
-
-The [Semester 1 2026 participant audit](participant_qc/README.md) adapts the
-diagnostic reports used in the time-pressure and dynamic-reliability studies to
-this study's 80% calibration target and three counterbalanced 500-trial blocks.
-It generates an audit-only HTML report, CSV/JSON summaries and PDF/PNG diagnostics
-without applying exclusions or changing existing data and analyses.
-
-```sh
-/Users/rjb779/Library/r-miniconda-arm64/envs/r-pygame/bin/python -m participant_qc.run_qc
-```
-
-Open `analysis_outputs/semester1_2026_qc/index.html` after generation. See the
-linked documentation for criteria, provenance checks and independent validation.
 
 ## Author
 Russell J. Boag
