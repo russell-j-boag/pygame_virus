@@ -299,11 +299,10 @@ SESSION_BLOCK_NAMES = ("CALIBRATION", "MANUAL_PRE") + RUN_BLOCK_NAMES + ("MANUAL
 
 BLOCK_INSTRUCTIONS = {
     "CALIBRATION": {
-        "title": "PRACTICE AND CALIBRATION",
+        # Participants see this block as a manual block, so they don't try to game the staircase.
+        "title": "MANUAL BLOCK",
         "slides": [
-            "You will now complete your first block of trials. There is no decision aid in this block. "
-            "The first few samples are practice. After that, the samples will vary in how difficult "
-            "they are to classify.\n\n"
+            "You will now complete your first block of trials. There is no decision aid in this block.\n\n"
             "You have 5 seconds to respond on each trial.",
         ],
     },
