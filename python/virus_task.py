@@ -18,7 +18,13 @@ import pygame
 import time
 from datetime import datetime
 from typing import Any, Dict
-from response_timing import AUDIT_FIELDS, PsychtoolboxKeyboard, TimingError
+
+if __package__:
+    from .response_timing import AUDIT_FIELDS, PsychtoolboxKeyboard, TimingError
+    from . import display_timing
+else:
+    from response_timing import AUDIT_FIELDS, PsychtoolboxKeyboard, TimingError
+    import display_timing
 
 # -----------------------------
 # Run start time
@@ -207,9 +213,22 @@ def transparency_instruction_slide(transparency_level: str) -> str:
 # -----------------------------
 # Config
 # -----------------------------
-FPS = 120
-FULLSCREEN = True          # set False if you ever want windowed testing
-USE_DESKTOP_RES = True     # True = use current display resolution
+FPS = 120                  # frame-rate cap when vsync is unavailable (dummy driver / override)
+FULLSCREEN = True          # set False if you ever want windowed testing (window = BASE_W x BASE_H)
+
+# Display sync (python/display_timing.py). The task window is created with
+# vsync and verified at start-up; trial frames are then paced by the display
+# refresh (flip blocks until vertical blank), not by clock.tick().
+DISPLAY_INFO = display_timing.DisplayInfo(display_timing.SYNC_UNINITIALISED)
+FRAME_RATE_CAP = FPS       # 0 (no cap) once vsync is verified
+
+# Dot motion runs on a fixed 120 Hz step clock, independent of the refresh
+# rate: earlier virus studies ran update_dots() once per frame at FPS = 120
+# (no vsync), and the motion constants below are per step. With vsync on a
+# 60 Hz lab monitor each frame advances 2 steps (144 Hz: 0-1 steps), so dot
+# speed and wander match the earlier studies on any monitor.
+MOTION_STEP_HZ = 120
+MAX_MOTION_STEPS_PER_FRAME = 8   # after a long stall, drop steps rather than jump
 
 # -----------------------------
 # UI scaling
@@ -233,13 +252,14 @@ def SP(x):  # scale padding/spacing; keeps ints
   
 # Base geometry
 DISH_RADIUS_BASE = 260
+DISH_CENTER_DY_BASE = 20   # dish centre sits this far below the screen centre (base px)
 DOT_RADIUS_BASE  = 3
 N_DOTS = 3600
 DOT_ALPHA = 255  # 0–255 (lower = more transparent)
 
 # Fixation cross
 FIX_SIZE_BASE      = 21
-FIX_THICKNESS_BASE = 2
+FIX_THICKNESS_BASE = 3
 
 # Progress bar
 PB_W_BASE, PB_H_BASE = 224, 16
@@ -259,7 +279,7 @@ BLACK = (0, 0, 0)
 WHITE = (255, 255, 255)
 LIGHT_GREY = (170, 170, 170)
 DARK_GREY = (60, 60, 60)
-FIX_COLOR = LIGHT_GREY      # fixation cross colour
+FIX_COLOR = BLACK           # fixation cross colour (about 5:1 on the grey background)
 
 # V-BLACK cell colour
 VBLACK = BLACK         # black
@@ -1004,7 +1024,7 @@ def is_hard_quit_event(event) -> bool:
     # Option on Mac == Alt in pygame
     return bool(mods & (pygame.KMOD_ALT | pygame.KMOD_LALT | pygame.KMOD_RALT))
   
-def build_blocks_for_participant(participant_id: int, blocks_template):
+def build_blocks_for_participant(participant_id: int, blocks_template=None, pilot=False):
     """
     CALIBRATION stays fixed.
 
@@ -1013,6 +1033,7 @@ def build_blocks_for_participant(participant_id: int, blocks_template):
         idx = (participant_id - 1) % 6
         order = permutations([MANUAL, AUTOMATION1, AUTOMATION2])[idx]
     """
+    blocks_template = BLOCKS if blocks_template is None else blocks_template
     by_name = {b["name"]: copy_block_config(b) for b in blocks_template}
     fixed = [by_name["CALIBRATION"]]
 
@@ -1562,6 +1583,11 @@ def update_dots(dots, center, radius):
             d["vx"] *= COLLISION_DAMPING
             d["vy"] *= COLLISION_DAMPING
 
+def dish_center():
+    """Centre of the sample dish; the fixation cross is drawn here too."""
+    return (WIDTH // 2, HEIGHT // 2 + S(DISH_CENTER_DY_BASE))
+
+
 def draw_petri_dish(surface, center, radius):
     # Fill: neutral mid-grey
     pygame.draw.circle(surface, DISH_FILL, center, radius, width=0)
@@ -1926,6 +1952,29 @@ def run_block_instructions(
             break
         
     
+def draw_feedback_screen_state(
+    screen,
+    font,
+    msg,
+    bg_color=BG,
+    text_color=WHITE,
+    prompt_text="Press any key to continue",
+    prompt_font=None,
+    prompt_color=WHITE,
+):
+    """Feedback word, with the prompt below it, centred on the screen."""
+    if prompt_font is None:
+        prompt_font = font
+
+    screen.fill(bg_color)
+
+    img = font.render(msg, True, text_color)
+    screen.blit(img, (WIDTH // 2 - img.get_width() // 2, HEIGHT // 2 - img.get_height() // 2))
+
+    pimg = prompt_font.render(prompt_text, True, prompt_color)
+    screen.blit(pimg, (WIDTH // 2 - pimg.get_width() // 2, HEIGHT // 2 + img.get_height() // 2 + S(16)))
+
+
 def show_feedback_screen(
     screen,
     clock,
@@ -1960,22 +2009,9 @@ def show_feedback_screen(
                 if elapsed >= min_show_ms:
                     return  # any key continues
 
-        screen.fill(bg_color)
-
-        # Main message (center)
-        img = font.render(msg, True, text_color)
-        screen.blit(
-            img,
-            (WIDTH // 2 - img.get_width() // 2,
-             HEIGHT // 2 - img.get_height() // 2)
-        )
-
-        # Prompt (below)
-        pimg = prompt_font.render(prompt_text, True, prompt_color)
-        screen.blit(
-            pimg,
-            (WIDTH // 2 - pimg.get_width() // 2,
-             HEIGHT // 2 + img.get_height() // 2 + S(16))
+        draw_feedback_screen_state(
+            screen, font, msg, bg_color=bg_color, text_color=text_color,
+            prompt_text=prompt_text, prompt_font=prompt_font, prompt_color=prompt_color,
         )
 
         pygame.display.flip()
@@ -2003,7 +2039,7 @@ def press_any_key_screen(
 
 def fixation_cross_screen(screen, clock, ms):
     t0 = pygame.time.get_ticks()
-    center = (WIDTH // 2, HEIGHT // 2)
+    center = dish_center()
 
     while pygame.time.get_ticks() - t0 < ms:
         clock.tick(FPS)
@@ -2016,7 +2052,7 @@ def fixation_cross_screen(screen, clock, ms):
 
         screen.fill(BG)
 
-        # Draw central fixation cross
+        # Fixation cross at the dish centre, where the sample appears
         draw_fixation_cross(
             screen,
             center=center,
@@ -2175,7 +2211,7 @@ def draw_aid_recommendation_top_center(
     }
 
 
-def parse_cli_args():
+def parse_cli_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--block",
@@ -2183,7 +2219,13 @@ def parse_cli_args():
         default=None,
         help="Run only a single block. Valid values: CALIBRATION, MANUAL, AUTOMATION1, AUTOMATION2",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--allow-no-vsync",
+        action="store_true",
+        help="DEVELOPMENT ONLY: continue if vsync cannot be verified (recorded as display_sync="
+             "'unverified_override'). Never use for data collection.",
+    )
+    args = parser.parse_args(argv)
 
     if args.block is not None:
         args.block = args.block.upper()
@@ -2207,11 +2249,44 @@ def select_single_block(block_name: str, blocks_template):
     return matches
 
 
-def create_display_surface():
-    flags = pygame.FULLSCREEN if FULLSCREEN else 0
-    if FULLSCREEN and USE_DESKTOP_RES:
-        return pygame.display.set_mode((0, 0), flags)
-    return pygame.display.set_mode((BASE_W, BASE_H))
+def set_display_info(info):
+    """Record the launch's display sync; trial frames are uncapped once vsync is verified."""
+    global DISPLAY_INFO, FRAME_RATE_CAP
+    DISPLAY_INFO = info
+    FRAME_RATE_CAP = 0 if info.sync_mode == display_timing.SYNC_VERIFIED else FPS
+
+
+def create_display_surface(allow_no_vsync=False):
+    """
+    Create the task window once: vsync-locked SCALED window at the desktop size
+    (fullscreen) or BASE_W x BASE_H (windowed), verified before the session
+    starts. Raises display_timing.DisplayTimingError if vsync cannot be
+    verified, unless allow_no_vsync (development only; recorded in the data).
+    """
+    screen, info = display_timing.create_task_display(
+        fullscreen=FULLSCREEN,
+        windowed_size=(BASE_W, BASE_H),
+        allow_no_vsync=allow_no_vsync,
+    )
+    set_display_info(info)
+    return screen, info
+
+
+def display_trial_fields():
+    return {
+        "display_sync": DISPLAY_INFO.sync_mode,
+        "display_refresh_hz": DISPLAY_INFO.refresh_hz,
+    }
+
+
+def write_display_check(output_dir, participant_id, run_timestamp, info=None):
+    """One row per launch: results_pNNN_<ts>_DISPLAY_CHECK.csv."""
+    info = DISPLAY_INFO if info is None else info
+    os.makedirs(output_dir, exist_ok=True)
+    path = os.path.join(output_dir, f"results_p{participant_id:03d}_{run_timestamp}_DISPLAY_CHECK.csv")
+    write_csv_rows(path, [{"participant_id": participant_id, "run_timestamp": run_timestamp, **info.as_row()}])
+    print(f"[DISPLAY] Check saved to: {path}")
+    return path
 
 
 def initialize_ui_metrics(screen):
@@ -2245,6 +2320,7 @@ def load_ui_fonts():
         "small": load_font(FONT_LIGHT, max(9, S(FONT_SMALL_BASE))),
         "aid_label": load_font(FONT_LIGHT, max(9, S(FONT_AID_LABEL_BASE))),
         "aid": load_font(FONT_BOLD, max(10, S(FONT_AID_BASE))),
+        "feedback": load_font(FONT_BOLD, max(12, S(FONT_TITLE_BASE))),
     }
 
 
@@ -2538,11 +2614,16 @@ def build_trial_row(participant_id, run_timestamp, keymap, block_name, block_idx
         "aid_onset_ms": AID_ONSET_MS,
         "aid_onset_ms_rel": trial_data["aid_onset_ms_rel"],
         "response": response,
-        "correct": trial_data["correct"] if response in ("BLACK", "WHITE") else None,
+        # Timeouts count as incorrect (rt_s is NA for them).
+        "correct": response == trial_data["stimulus"],
         "feedback": feedback_msg if block_cfg["TRIAL_FEEDBACK_ON"] else None,
         "rt_s": rt_s,
         "rt_ms": 1000.0 * rt_s if rt_s is not None else None,
         **{field: trial_data[field] for field in AUDIT_FIELDS},
+        **display_trial_fields(),
+        "n_late_flips": trial_data["n_late_flips"],
+        "max_flip_interval_s": trial_data["max_flip_interval_s"],
+        "n_motion_steps": trial_data["n_motion_steps"],
     }
 
 
@@ -2563,7 +2644,7 @@ def maybe_show_feedback(screen, clock, fonts, response, correct, feedback_on):
     show_feedback_screen(
         screen=screen,
         clock=clock,
-        font=fonts["title"],
+        font=fonts.get("feedback", fonts["title"]),
         msg=feedback_msg,
         bg_color=BG,
         text_color=feedback_color,
@@ -2573,6 +2654,17 @@ def maybe_show_feedback(screen, clock, fonts, response, correct, feedback_on):
         min_show_ms=250,
     )
     return feedback_msg
+
+
+def motion_steps_due(elapsed_s, steps_done):
+    """
+    Motion steps to run before drawing the frame at ``elapsed_s`` after onset:
+    the fixed MOTION_STEP_HZ step clock (step 0 is drawn at onset), capped at
+    MAX_MOTION_STEPS_PER_FRAME so a stall never makes the dots jump.
+    """
+    # (+1e-6 step absorbs float error in vblank-locked timestamps.)
+    due = int(math.floor(max(0.0, elapsed_s) * MOTION_STEP_HZ + 1e-6)) + 1
+    return max(0, min(due - steps_done, MAX_MOTION_STEPS_PER_FRAME))
 
 
 def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, block_state,
@@ -2638,10 +2730,16 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
         return timing.now()
 
     handle_control_events()
-    update_dots(dots, center, DISH_RADIUS)
+    update_dots(dots, center, DISH_RADIUS)       # motion step 0 (the onset frame)
+    # With vsync the flip returns at the vertical blank, so this is the frame's
+    # refresh time (plus constant, unmeasured display latency).
     onset_s = draw_frame(TRIAL_DEADLINE_MS)
     duration_s = None if TRIAL_DEADLINE_MS is None else TRIAL_DEADLINE_MS / 1000.0
     responses.mark_onset(onset_s, duration_s)
+    frame_period_s = display_timing.nominal_period_s(DISPLAY_INFO, FPS)
+    flips = display_timing.FlipStats(frame_period_s)
+    flips.record(onset_s)
+    motion_steps = 1
     if aid_visible and aid_onset_s is None:
         aid_onset_s = onset_s  # Simultaneous advice shares the stimulus flip.
 
@@ -2654,13 +2752,20 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
         if responses.response is not None:
             break
 
-        clock.tick(FPS)  # Caps animation only, not native keyboard acquisition.
-        elapsed_ms = (timing.now() - onset_s) * 1000.0
+        # Paces frames only without vsync; native keyboard acquisition is asynchronous.
+        clock.tick(FRAME_RATE_CAP)
+        elapsed_s = timing.now() - onset_s
+        elapsed_ms = elapsed_s * 1000.0
         if block_cfg["AUTOMATION_ON"] and AID_ONSET_MS > 0:
             aid_render_payload["visible"] = elapsed_ms >= AID_ONSET_MS
         ms_left = None if TRIAL_DEADLINE_MS is None else max(0.0, TRIAL_DEADLINE_MS - elapsed_ms)
-        update_dots(dots, center, DISH_RADIUS)
+        # This frame appears at the next vblank, about one period from now.
+        steps = motion_steps_due(elapsed_s + frame_period_s, motion_steps)
+        for _ in range(steps):
+            update_dots(dots, center, DISH_RADIUS)
+        motion_steps += steps
         flip_s = draw_frame(ms_left)
+        flips.record(flip_s)
         if aid_render_payload["visible"] and aid_onset_s is None:
             aid_onset_s = flip_s
 
@@ -2672,6 +2777,8 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
         "aid_label": aid_label,
         "aid_correct": aid_correct,
         "aid_onset_ms_rel": None if aid_onset_s is None else (aid_onset_s - onset_s) * 1000.0,
+        "n_motion_steps": motion_steps,
+        **flips.summary(),
         **responses.result(),
     }, delta_realised
 
@@ -2894,13 +3001,16 @@ def main():
     except TimingError as exc:
         print(f"[TIMING ERROR] {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+    except display_timing.DisplayTimingError as exc:
+        print(f"[DISPLAY TIMING ERROR] {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
     finally:
         pygame.quit()
 
 
 def run_experiment(args, timing):
     pygame.display.set_caption("Virus Detection Task")
-    screen = create_display_surface()
+    screen, display_info = create_display_surface(allow_no_vsync=bool(getattr(args, "allow_no_vsync", False)))
 
     # Hide mouse cursor
     pygame.event.set_grab(True)
@@ -2944,7 +3054,7 @@ def run_experiment(args, timing):
           f"{KEY_BLACK_NAME}=BLACK, {KEY_WHITE_NAME}=WHITE",
           "(reversed)" if km["flip"] else "(standard)")
 
-    center = (WIDTH // 2, HEIGHT // 2 + S(20))
+    center = dish_center()
     calib_delta_mean = None
     calib_delta_sd = None
     all_results = []
@@ -2954,6 +3064,7 @@ def run_experiment(args, timing):
     output_dir = "output"
 
     blocks_to_run = choose_blocks_to_run(args, participant_id)
+    write_display_check(output_dir, participant_id, run_ts, display_info)
 
     for b_idx, blk in enumerate(blocks_to_run, start=1):
         block_cfg = copy_block_config(blk)

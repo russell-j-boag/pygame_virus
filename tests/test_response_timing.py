@@ -277,7 +277,7 @@ class TaskIntegrationTests(unittest.TestCase):
     def test_timeout_and_pre_deadline_response_retrieved_after_deadline(self):
         row, _ = self.run_trial(FakeTiming(stall=.05))
         self.assertEqual(row["response"], "TIMEOUT")
-        self.assertIsNone(row["correct"])
+        self.assertIs(row["correct"], False)   # timeouts count as incorrect
         self.assertIsNone(row["rt_s"])
         timing = FakeTiming([event("D", 1010.0069)], stall=.05)
         row, _ = self.run_trial(timing)
@@ -299,8 +299,9 @@ class TaskIntegrationTests(unittest.TestCase):
                 timing.flip = flip_and_schedule
                 row, _ = self.run_trial(timing)
                 self.assertEqual(row["response"], "TIMEOUT")
-                for field in ("rt_s", "rt_ms", "correct", "response_timestamp_s", "response_readout_delay_s"):
+                for field in ("rt_s", "rt_ms", "response_timestamp_s", "response_readout_delay_s"):
                     self.assertIsNone(row[field])
+                self.assertIs(row["correct"], False)
 
     def test_initial_render_time_does_not_consume_deadline(self):
         timing = FakeTiming([event("D", 1012.010)])
