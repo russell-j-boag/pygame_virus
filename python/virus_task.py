@@ -812,7 +812,7 @@ def run_questionnaire_intro_screen(screen, clock, font_title, font_body, min_sho
         "The following questionnaire relates to your trust in the Automated Decision Aid. "
         "For each item, the scale ranges from strongly disagree to strongly agree. "
         "Please indicate how much you agree or disagree with the following statements "
-        "by choosing the appropriate response on the scale."
+        "by dragging the slider."
     )
     prompt = "Press any key to continue"
 
@@ -2053,7 +2053,7 @@ def run_instructions(screen, font_title, font_body, font_body_bold, clock,
 
     press1 = f"Press {key_black_name} if the sample looks more BLACK overall (V-BLACK)"
     press2 = f"Press {key_white_name} if the sample looks more WHITE overall (V-WHITE)"
-    speed  = "Try to respond as quickly and accurately as possible\n"
+    speed  = "Try to respond as quickly and accurately as possible.\n"
 
     # ---- Layout constants ----
     content_x = S(120)

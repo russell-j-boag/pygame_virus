@@ -376,6 +376,28 @@ class InstructionSlideTests(unittest.TestCase):
                 lay = task.response_label_layout(fonts["small"])
                 self.assertEqual(meta["prompt_cols"], (lay["D"], lay["J"]))
 
+    def test_text_slides_clear_the_buttons(self):
+        """Every text slide's lowest drawn text row lies above the BACK / NEXT buttons."""
+        for w, h in ((1280, 720), (1920, 1080), (1512, 982)):
+            pygame.init()
+            screen = pygame.display.set_mode((w, h))
+            fonts = instructions.configure_display(screen)
+            S = instructions.S
+            button_top = h - S(34) - S(58)
+            for i, slide in enumerate(instructions.SLIDES):
+                if slide.get("kind", "text") != "text":
+                    continue
+                with self.subTest(res=(w, h), slide=i + 1):
+                    instructions.draw_slide(screen, *fonts, i)
+                    lowest = max(y for y in range(button_top) for x in range(S(40) + S(170), w - S(40) - S(170), 2)
+                                 if tuple(screen.get_at((x, y)))[:3] != task.BG)
+                    self.assertLess(lowest, button_top - S(10))
+
+    def test_eye_tracking_slide_describes_the_dots(self):
+        body = next(s["body"] for s in instructions.SLIDES if s.get("title") == "EYE TRACKING")
+        self.assertIn("a series of dots before the first block (and sometimes between blocks), and a single dot "
+                      "before every block. Look at the centre of each dot until it moves or disappears.", body)
+
     def test_no_transparency_level_slides(self):
         callouts = {s.get("callout") for s in instructions.SLIDES}
         titles = {s.get("title") for s in instructions.SLIDES}
