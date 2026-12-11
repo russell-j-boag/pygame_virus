@@ -1,5 +1,6 @@
 """Eye-tracking virus design: exact schedules, counterbalancing (original allocation),
-pilot scaling and single-block runs.
+pilot scaling, single-block runs, AOIs and the eye-tracker integration of the
+trial loop and block set-up (simulated tracker, fake vsync display and keyboard).
 
 No native input, no real windows (SDL dummy driver) and no study outputs are
 touched (all writes go to temp dirs).
@@ -18,7 +19,13 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
+sys.path.insert(0, str(ROOT / "tests"))
+from contextlib import ExitStack
+from unittest.mock import patch
+import pygame
 import virus_task as task
+import eyetracker as et
+from fake_timing import VsyncFakeTiming, session_block
 
 
 def original_allocation(participant_id):
@@ -175,6 +182,16 @@ class PilotAndSingleBlockTests(unittest.TestCase):
         self.assertEqual((args.block, args.pilot), ("AUTOMATION2", True))
         with self.assertRaises(SystemExit):
             task.parse_cli_args(["--block", "RUN01"])
+        args = task.parse_cli_args([])
+        self.assertEqual((args.eyetracker, args.eyelink_ip, args.screen_width_cm, args.view_distance_cm,
+                          args.show_aois), ("eyelink", "100.1.1.1", 53.0, 60.0, False))
+        args = task.parse_cli_args(["--eyetracker", "simulated", "--screen-width-cm", "47.6",
+                                    "--view-distance-cm", "70", "--show-aois"])
+        self.assertEqual((args.eyetracker, args.screen_width_cm, args.view_distance_cm, args.show_aois),
+                         ("simulated", 47.6, 70.0, True))
+        for bad in (["--eyetracker", "tobii"], ["--screen-width-cm", "0"]):
+            with self.assertRaises(SystemExit):
+                task.parse_cli_args(bad)
 
     def test_single_block_keeps_session_position_and_global_trial_offset(self):
         for pid in (1, 4, 11):
@@ -211,6 +228,283 @@ class PilotAndSingleBlockTests(unittest.TestCase):
             with open(path) as f:
                 row = next(csv.DictReader(f))
             self.assertEqual((row["burnin_trials_excluded"], row["summary_last_n_setting"]), ("10", "20"))
+
+
+# ---------------------------------------------------------------- AOIs and eye tracking
+
+LAB_GEOMETRIES = ((53.0, 60.0), (53.0, 57.0), (53.0, 70.0), (59.8, 57.0), (47.6, 80.0))
+
+
+def setup_display(w, h, cm=53.0, dist=60.0):
+    pygame.init()
+    screen = pygame.display.set_mode((w, h))
+    task.initialize_ui_metrics(screen)
+    fonts = task.load_ui_fonts()
+    task.SCREEN_WIDTH_CM, task.VIEW_DISTANCE_CM = cm, dist
+    task.configure_aoi_layout(fonts)
+    return screen, fonts
+
+
+def reset_geometry():
+    task.SCREEN_WIDTH_CM, task.VIEW_DISTANCE_CM = task.SCREEN_WIDTH_CM_DEFAULT, task.VIEW_DISTANCE_CM_DEFAULT
+    task.AOI_LAYOUT = None
+
+
+class AOITests(unittest.TestCase):
+    def tearDown(self):
+        reset_geometry()
+
+    def test_padded_aois_never_overlap(self):
+        for w, h in ((1280, 720), (1920, 1080), (1512, 982), (2560, 1440)):
+            for cm, dist in LAB_GEOMETRIES:
+                with self.subTest(res=(w, h), geometry=(cm, dist)):
+                    _, fonts = setup_display(w, h, cm, dist)
+                    lay = task.AOI_LAYOUT
+                    self.assertTrue(task.aois_separated(lay, min_gap=task.AOI_MIN_SEPARATION_PX - 1e-6))
+                    ppd = task.current_px_per_deg()
+                    for name in task.AOI_NAMES:
+                        self.assertLessEqual(lay[name][4], task.AOI_PAD_DEG * ppd + 1e-9)
+                        self.assertGreater(lay[name][4], 0.4 * ppd, name)   # never a token pad
+                    # TIMER / PROGRESS keep the full degree; only AID / STIM can be capped.
+                    self.assertAlmostEqual(lay["TIMER"][4], task.AOI_PAD_DEG * ppd)
+                    self.assertAlmostEqual(lay["PROGRESS"][4], task.AOI_PAD_DEG * ppd)
+                    self.assertAlmostEqual(lay["AID"][4], lay["STIM"][4])
+
+    def test_aois_cover_what_is_drawn(self):
+        """Every non-background pixel of each HUD element lies inside its (unpadded) AOI."""
+        screen, fonts = setup_display(1920, 1080)
+        raw = task.aoi_regions_unpadded(fonts)
+        layer = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+        center = task.dish_center()
+        ui = {"fonts": fonts, "key_names": {"black": "D", "white": "J"}, "trials_left": 188, "n_trials": 300}
+        for label in ("BLACK", "WHITE"):
+            aid = {"mode": "automation", "label": label, "visible": True, "transparency_level": "none",
+                   "evidence_black_pct": None, "evidence_white_pct": None}
+            dots, _, _ = task.make_trial_dots(task.N_DOTS, .5, center, task.DISH_RADIUS)
+            task.draw_trial_frame(screen, layer, dots, center, aid, ui, ms_left=10000)
+            for name, (x, y, w, h) in raw.items():
+                if name == "STIM":
+                    continue
+                pad = 3
+                inner = pygame.Rect(int(x), int(y), int(w), int(h))
+                outer = inner.inflate(2 * pad + 40, 2 * pad + 20)
+                outer.clamp_ip(screen.get_rect())
+                for px in range(outer.left, outer.right):
+                    for py in range(outer.top, outer.bottom):
+                        if tuple(screen.get_at((px, py)))[:3] != task.BG and not inner.inflate(2, 2).collidepoint(px, py):
+                            other = any(pygame.Rect(*map(int, r)).inflate(2, 2).collidepoint(px, py)
+                                        for n2, r in raw.items() if n2 != name)
+                            self.assertTrue(other, f"{name}: drawn pixel {(px, py)} outside its AOI")
+        cx, cy = center
+        r = raw["STIM"][2] / 2
+        self.assertEqual(r, task.DISH_RADIUS + task.DISH_RING_OUTSET)
+        self.assertEqual((raw["STIM"][0] + r, raw["STIM"][1] + r), (cx, cy))
+
+    def test_row_fields(self):
+        setup_display(1920, 1080)
+        f = task.aoi_result_fields()
+        self.assertEqual(set(f), set(task.GEOMETRY_TRIAL_FIELDS + task.AOI_TRIAL_FIELDS))
+        self.assertEqual((f["screen_width_px"], f["screen_height_px"]), (1920, 1080))
+        self.assertAlmostEqual(f["px_per_deg"], et.pixels_per_degree(1920, 53, 60), places=3)
+        self.assertEqual(f["aoi_stim_w"], f["aoi_stim_h"])
+        reset_geometry()
+        self.assertTrue(all(v is None for v in task.aoi_result_fields().values()))
+
+    def test_condition_labels(self):
+        self.assertEqual([task.block_condition_label(b) for b in ("CALIBRATION", "MANUAL", "AUTOMATION1",
+                                                                   "AUTOMATION2")],
+                         ["CALIBRATION", "MANUAL", "HIGH", "LOW"])
+
+
+def run_recorded_trials(pid, block_idx, n_trials, responses, tracker_seed=1):
+    """Run the real trial loop with a simulated tracker; returns (rows, tracker, timing, fixation onsets)."""
+    timing = VsyncFakeTiming(refresh_hz=60, draw_s=.004)
+    tracker = et.SimulatedTracker(timing.now, lambda s: setattr(timing, "t", timing.t + s), seed=tracker_seed,
+                                  write_asc=False)
+    tracker.open_session((1920, 1080), task.et_geometry())
+    tracker.open_block_file("A0000001", "unused.edf")
+    cfg = session_block(pid, block_idx)
+    state = task.prepare_block_state(cfg, pid, (0.03, 0.005), (None, None, None))
+    rows = []
+    with ExitStack() as stack:
+        timing.install(stack, task)
+        task.set_display_info(task.display_timing.DisplayInfo(task.display_timing.SYNC_VERIFIED, refresh_hz=60))
+        try:
+            fonts = dict.fromkeys(("title", "body", "body_bold", "small", "aid_label", "aid", "feedback"))
+            for t in range(n_trials):
+                offset, key = responses[t % len(responses)]
+                if key is not None:
+                    timing.respond_at(offset, key)
+                ctx = {"trialid": f"B{block_idx}T{t + 1}", "block": cfg["name"], "block_idx": block_idx,
+                       "trial_idx": t + 1, "condition": task.block_condition_label(cfg["name"])}
+                rows.append(task.run_single_trial(None, timing, None, task.dish_center(), fonts,
+                                                  task.key_mapping_for_participant(pid), cfg, state,
+                                                  n_trials - t, t + 1, t + 1, "20270301_101500", timing,
+                                                  tracker=tracker, et_context=ctx))
+        finally:
+            task.set_display_info(task.display_timing.DisplayInfo(task.display_timing.SYNC_UNINITIALISED))
+    return rows, tracker, timing
+
+
+def event_ms(stamp, line):
+    parts = line.split()
+    return stamp - int(parts[0]) if parts[0].isdigit() else stamp
+
+
+class RecordedTrialTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        setup_display(1920, 1080)
+        # pid 3's first main block is AUTOMATION1 (95% aid): responses at 0.61 / 0.75 s, every third a timeout.
+        cls.rows, cls.tracker, cls.timing = run_recorded_trials(
+            3, 2, 6, [(0.6123456, "D"), (0.75, "J"), (None, None)])
+
+    @classmethod
+    def tearDownClass(cls):
+        reset_geometry()
+
+    def trial_messages(self, trialid):
+        msgs, on = [], False
+        for stamp, line in self.tracker.messages:
+            if line.startswith("TRIALID "):
+                on = line == f"TRIALID {trialid}"
+            if on:
+                msgs.append((stamp, line))
+        return msgs
+
+    def test_message_order(self):
+        for row in self.rows:
+            words = []
+            for _, line in self.trial_messages(row["et_trialid"]):
+                parts = line.split()
+                p = parts[1:] if parts[0].isdigit() else parts      # drop the "<offset_ms>" prefix
+                word = p[0] if p[0] != "!V" else ("IAREA " + p[2] if p[1] == "IAREA" else p[1])
+                if not words or words[-1] != word:
+                    words.append(word)
+            expected = ["TRIALID", "FIXATION_ONSET", "STIM_ONSET",
+                        "TIMEOUT" if row["response"] == "TIMEOUT" else "RESPONSE",
+                        "FEEDBACK_ONSET", "FEEDBACK_END", "IAREA RECTANGLE", "IAREA ELLIPSE", "IAREA RECTANGLE",
+                        "TRIAL_VAR", "TRIAL_RESULT"]
+            self.assertEqual(words, expected)
+
+    def test_event_times_within_one_ms(self):
+        tr = self.tracker
+        for row in self.rows:
+            msgs = {line.split()[1] if line.split()[0].isdigit() else line.split()[0]: (stamp, line)
+                    for stamp, line in self.trial_messages(row["et_trialid"])}
+            onset_ms = tr.tracker_ms_at(row["stimulus_onset_s"])
+            self.assertLess(abs(event_ms(*msgs["STIM_ONSET"]) - onset_ms), 1.0)
+            self.assertLess(abs(event_ms(*msgs["FIXATION_ONSET"]) - tr.tracker_ms_at(row["fixation_onset_s"])), 1.0)
+            self.assertLess(abs(event_ms(*msgs["FEEDBACK_ONSET"]) - tr.tracker_ms_at(row["feedback_onset_s"])), 1.0)
+            if row["response"] == "TIMEOUT":
+                end = row["stimulus_onset_s"] + task.TRIAL_DEADLINE_MS / 1000.0
+                self.assertLess(abs(event_ms(*msgs["TIMEOUT"]) - tr.tracker_ms_at(end)), 1.0)
+            else:
+                self.assertLess(abs(event_ms(*msgs["RESPONSE"]) - tr.tracker_ms_at(row["response_timestamp_s"])), 1.0)
+                self.assertIn(row["key_black"] if row["response"] == "BLACK" else row["key_white"],
+                              msgs["RESPONSE"][1].split())
+            # Clock pair taken at trial start: tracker-clock drift (35 ppm) adds < 0.1 ms by onset.
+            self.assertAlmostEqual(row["et_onset_tracker_ms"], onset_ms, delta=0.1)
+
+    def test_no_blocking_call_in_any_response_window(self):
+        self.assertEqual(self.tracker.window_violations, [])
+        for row in self.rows:
+            start = row["stimulus_onset_s"]
+            end = row["response_timestamp_s"] if row["response"] != "TIMEOUT" else \
+                start + task.TRIAL_DEADLINE_MS / 1000.0
+            for name, t0, t1 in self.tracker.blocking_log:
+                self.assertFalse(t0 < end and t1 > start, (name, t0, t1, start, end))
+            self.assertEqual(row["et_n_msgs_in_window"], 1)
+            self.assertNotEqual(row["et_msg_max_send_ms"], "")
+
+    def test_fixation_is_recorded_and_precedes_acquisition(self):
+        self.assertEqual(len(self.timing.fixations), len(self.rows))
+        for row in self.rows:
+            self.assertLess(row["fixation_onset_s"], row["stimulus_onset_s"])
+            self.assertAlmostEqual(row["stimulus_onset_s"] - row["fixation_onset_s"],
+                                   task.FIXATION_DURATION_MS / 1000.0, delta=0.05)
+        self.assertEqual(self.tracker.n_trials_recorded, len(self.rows))
+
+    def test_rows_carry_tracker_and_aoi_columns(self):
+        for row in self.rows:
+            self.assertEqual(row["et_mode"], "simulated")
+            self.assertRegex(row["et_trialid"], r"^B2T\d+$")
+            self.assertEqual(row["block"], "AUTOMATION1")
+            for field in task.ET_TRIAL_FIELDS + task.GEOMETRY_TRIAL_FIELDS + task.AOI_TRIAL_FIELDS:
+                self.assertIn(field, row)
+                self.assertNotIn(row[field], (None,), field)
+        self.assertEqual([r["response"] for r in self.rows][:3], [self.rows[0]["response"], self.rows[1]["response"], "TIMEOUT"])
+
+    def test_trial_vars_and_areas_match_the_row(self):
+        row = self.rows[0]
+        msgs = [line for _, line in self.trial_messages(row["et_trialid"])]
+        tv = dict(line.split(" ", 3)[2:] for line in msgs if line.startswith("!V TRIAL_VAR"))
+        self.assertEqual((tv["block"], tv["condition"], tv["reliability"]), (row["block"], "HIGH", "0.95"))
+        self.assertEqual((tv["stimulus"], tv["aid_label"], tv["response"]), (row["stimulus"], row["aid_label"],
+                                                                             row["response"]))
+        self.assertEqual(float(tv["aoi_stim_x"]), row["aoi_stim_x"])
+        self.assertEqual(float(tv["stim_lum_diff_pct"]) if tv["stim_lum_diff_pct"] != "NA" else None,
+                         row["stim_lum_diff_pct"])
+        areas = [line.split() for line in msgs if "IAREA" in line]
+        self.assertEqual([a[-1] for a in areas], list(task.AOI_NAMES))
+        stim = next(a for a in areas if a[-1] == "STIM")
+        self.assertEqual(stim[3], "ELLIPSE")
+        self.assertEqual(int(stim[5]), int(round(row["aoi_stim_x"])))
+
+
+class BlockSetupTests(unittest.TestCase):
+    def tearDown(self):
+        reset_geometry()
+
+    def test_calibrate_first_then_operator_screen_and_eyetracking_csv(self):
+        screen, fonts = setup_display(1280, 720)
+        clock = types_clock()
+        timing = VsyncFakeTiming()
+        tracker = et.SimulatedTracker(timing.now, lambda s: setattr(timing, "t", timing.t + s))
+        tracker.open_session(screen.get_size(), task.et_geometry())
+        state = {"calibrated": False, "rows": []}
+        choices = iter(["continue", "recalibrate"])
+        with tempfile.TemporaryDirectory() as td, \
+                patch.object(task, "run_et_operator_screen", side_effect=lambda *a: next(choices)) as op:
+            for b_idx, name in ((1, "CALIBRATION"), (2, "MANUAL"), (3, "AUTOMATION1")):
+                started = task.et_start_block(tracker, state, screen, clock, fonts, 7, "20270301_101500_PILOT",
+                                              b_idx, name, td)
+                self.assertEqual(started["calibration_done"], 1 if b_idx in (1, 3) else 0)
+                self.assertEqual(started["drift_check_status"], "ok")
+                self.assertIn(f"{task.dish_center()[0]},{task.dish_center()[1]}", started["drift_check_message"])
+                task.et_end_block(tracker, state, 7, "20270301_101500_PILOT", True, b_idx, name, started, td)
+            self.assertEqual(op.call_count, 2)
+            path = task.eyetracking_csv_path(td, 7, "20270301_101500_PILOT")
+            with open(path, newline="") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual([r["block"] for r in rows], ["CALIBRATION", "MANUAL", "AUTOMATION1"])
+            self.assertEqual(list(rows[0]), list(et.ET_BLOCK_FIELDS))
+            self.assertEqual({r["pilot"] for r in rows}, {"1"})
+            self.assertEqual([r["edf_host_name"][0] for r in rows], ["A", "B", "C"])
+            self.assertTrue(all(r["edf_transfer_status"] == "simulated_asc" for r in rows))
+            self.assertTrue(rows[0]["edf_local_path"].endswith("_b01_CALIBRATION.asc"))
+            self.assertTrue(os.path.exists(rows[0]["edf_local_path"]))
+        msgs = [line for _, line in tracker.messages]
+        self.assertIn("BLOCK_START MANUAL 2", msgs)
+        self.assertIn("BLOCK_END AUTOMATION1 3", msgs)
+
+    def test_none_mode_records_no_gaze(self):
+        screen, fonts = setup_display(1280, 720)
+        tracker = et.make_tracker("none")
+        tracker.open_session(screen.get_size(), task.et_geometry())
+        state = {"calibrated": False, "rows": []}
+        with tempfile.TemporaryDirectory() as td:
+            started = task.et_start_block(tracker, state, screen, types_clock(), fonts, 7, "20270301_101500", 1,
+                                          "CALIBRATION", td)
+            row = task.et_end_block(tracker, state, 7, "20270301_101500", False, 1, "CALIBRATION", started, td)
+        self.assertEqual((row["et_mode"], row["edf_transfer_status"]), ("none", "no_tracker"))
+
+
+def types_clock():
+    class C:
+        def tick(self, *a):
+            return 0
+    return C()
 
 
 if __name__ == "__main__":

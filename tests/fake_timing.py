@@ -49,6 +49,9 @@ class VsyncFakeTiming:
         self.motion_steps = 0
         self.trial_start_s = None
         self.planner = None       # optional callable(self) -> None, run once per trial at the first drain
+        self.fixations = []       # fixation onsets (one per trial)
+        self.feedback_onsets = []  # feedback-screen onsets
+        self.feedback_s = 0.6     # time on the self-paced feedback screen
 
     # ---- keyboard (PsychtoolboxKeyboard interface) ----
     def now(self):
@@ -116,6 +119,22 @@ class VsyncFakeTiming:
         n_black = int(round(n * prop))
         return [], n_black, n - n_black
 
+    def fixation(self, screen, clock, ms, clock_fn=None):
+        """The pre-stimulus fixation cross: first flip at the next vblank, then ``ms`` of frames."""
+        self.flip()
+        onset = self.t
+        self.t += ms / 1000.0
+        self.fixations.append(onset)
+        return {"onset_s": onset}
+
+    def feedback(self, **kwargs):
+        """Self-paced feedback: first flip at the next vblank, then a key after ``feedback_s``."""
+        self.flip()
+        self.feedback_onsets.append(self.t)
+        if kwargs.get("on_first_flip") is not None:
+            kwargs["on_first_flip"]()
+        self.t += self.feedback_s
+
     # ---- patches for one trial / block run ----
     def install(self, stack, task_module, real_dots=False, real_motion=False, real_draw=False):
         from unittest.mock import patch
@@ -140,7 +159,8 @@ class VsyncFakeTiming:
             stack.enter_context(patch.object(task_module, "draw_trial_frame", drawn))
         if not real_dots:
             stack.enter_context(patch.object(task_module, "make_trial_dots", self.make_dots))
-        stack.enter_context(patch.object(task_module, "show_feedback_screen", lambda **k: None))
+        stack.enter_context(patch.object(task_module, "show_feedback_screen", self.feedback))
+        stack.enter_context(patch.object(task_module, "fixation_cross_screen", self.fixation))
         stack.enter_context(patch.object(pygame.display, "flip", self.flip))
         stack.enter_context(patch.object(pygame.event, "get", return_value=[]))
         stack.enter_context(patch.object(task_module, "quit_clean", side_effect=SystemExit))

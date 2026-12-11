@@ -20,15 +20,21 @@ import math
 import os
 import pygame
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict
 
 if __package__:
     from .response_timing import AUDIT_FIELDS, PsychtoolboxKeyboard, TimingError
     from . import display_timing
+    from .eyetracker import (ET_BLOCK_FIELDS, ET_MODES, ET_TRIAL_FIELDS, EyeTrackerError, NullTracker,
+                             RECOMMENDED_AVG_ERR_DEG, RECOMMENDED_MAX_ERR_DEG, edf_host_name, make_tracker,
+                             pixels_per_degree)
 else:
     from response_timing import AUDIT_FIELDS, PsychtoolboxKeyboard, TimingError
     import display_timing
+    from eyetracker import (ET_BLOCK_FIELDS, ET_MODES, ET_TRIAL_FIELDS, EyeTrackerError, NullTracker,
+                            RECOMMENDED_AVG_ERR_DEG, RECOMMENDED_MAX_ERR_DEG, edf_host_name, make_tracker,
+                            pixels_per_degree)
 
 # -----------------------------
 # Run start time
@@ -434,6 +440,34 @@ FEEDBACK_SLOW_COLOR    = ELEMENT_COLOR
 
 # Trial timing
 FIXATION_DURATION_MS = 750
+
+# ---------------- Eye tracking: areas of interest (AOIs) and screen geometry ----------------
+# Placeholders: measure the lab screen's visible image width and the eye-to-
+# screen distance at the chin rest and pass them with --screen-width-cm /
+# --view-distance-cm (R: screen_width_cm / view_distance_cm). px/deg uses the
+# window surface width, which is also the EyeLink screen_pixel_coords space.
+SCREEN_WIDTH_CM_DEFAULT = 53.0
+VIEW_DISTANCE_CM_DEFAULT = 60.0
+SCREEN_WIDTH_CM = SCREEN_WIDTH_CM_DEFAULT
+VIEW_DISTANCE_CM = VIEW_DISTANCE_CM_DEFAULT
+# AOIs (static: nothing moves between areas during a trial): AID = the aid
+# banner ("AID JUDGES:" + the widest of BLACK / WHITE / #####), STIM = the
+# sample dish (a circle, IAREA ELLIPSE), TIMER = the countdown at its widest,
+# PROGRESS = progress bar + "Samples left" label. Each is padded by
+# AOI_PAD_DEG, or by just under half the gap to its nearest neighbour where
+# that is smaller (the aid banner sits less than 2 deg above the dish), so the
+# padded AOIs never overlap.
+AOI_PAD_DEG = 1.0
+AOI_MIN_SEPARATION_PX = 1.0
+AOI_NAMES = ("AID", "STIM", "TIMER", "PROGRESS")
+AOI_SHAPES = {"AID": "RECTANGLE", "STIM": "ELLIPSE", "TIMER": "RECTANGLE", "PROGRESS": "RECTANGLE"}
+AOI_PARTS = ("x", "y", "w", "h", "pad")      # padded bounding box (px) and the pad used (px)
+DISH_RING_OUTSET = 3                        # draw_petri_dish: the ring reaches DISH_RADIUS + 3
+SHOW_AOIS = False                           # --show-aois (development only): outline the padded AOIs
+AOI_LAYOUT = None                           # {name: (x, y, w, h, pad)}; set by configure_aoi_layout()
+GEOMETRY_TRIAL_FIELDS = ("screen_width_px", "screen_height_px", "screen_width_cm", "view_distance_cm",
+                         "px_per_deg", "aoi_pad_deg")
+AOI_TRIAL_FIELDS = tuple(f"aoi_{name.lower()}_{part}" for name in AOI_NAMES for part in AOI_PARTS)
 TRIAL_DEADLINE_MS = 10000   # 10 seconds
 
 # Brownian motion for dots (per-frame random walk)
@@ -2307,7 +2341,10 @@ def draw_fixation_frame(screen):
     draw_fixation_cross(screen, center=center, size=FIX_SIZE, color=FIX_COLOR, thickness=FIX_THICKNESS)
 
 
-def fixation_cross_screen(screen, clock, ms):
+def fixation_cross_screen(screen, clock, ms, clock_fn=None):
+    """Fixation cross on the brightness disc for ``ms``; returns {"onset_s": first flip time (clock_fn)}."""
+    clock_fn = clock_fn or time.perf_counter
+    onset_s = None
     t0 = pygame.time.get_ticks()
 
     while pygame.time.get_ticks() - t0 < ms:
@@ -2323,6 +2360,9 @@ def fixation_cross_screen(screen, clock, ms):
         draw_fixation_frame(screen)
 
         pygame.display.flip()
+        if onset_s is None:
+            onset_s = clock_fn()
+    return {"onset_s": onset_s}
 
 
 def draw_trial_prompt_stacked(screen, font_small, y_pos, key_black_name: str, key_white_name: str):
@@ -2540,6 +2580,128 @@ def draw_aid_recommendation_top_center(
     }
 
 
+# -----------------------------
+# Areas of interest (eye tracking)
+# -----------------------------
+def current_px_per_deg():
+    return pixels_per_degree(WIDTH, SCREEN_WIDTH_CM, VIEW_DISTANCE_CM)
+
+
+def _union(*rects):
+    x0 = min(r[0] for r in rects)
+    y0 = min(r[1] for r in rects)
+    x1 = max(r[0] + r[2] for r in rects)
+    y1 = max(r[1] + r[3] for r in rects)
+    return (x0, y0, x1 - x0, y1 - y0)
+
+
+def aoi_regions_unpadded(fonts):
+    """What each AOI covers on a trial frame, (x, y, w, h) px; STIM is the dish's bounding square."""
+    scratch = pygame.Surface((WIDTH, HEIGHT))
+    center = dish_center()
+    banner = []
+    for label in ("BLACK", "WHITE", "#####"):
+        lay = draw_aid_recommendation_top_center(scratch, fonts["aid_label"], fonts["aid"], label,
+                                                 show_value=True, transparency_level="none",
+                                                 dish_top_limit=center[1] - DISH_RADIUS)
+        banner += [tuple(lay["label_rect"]), tuple(lay["value_rect"])]
+    r = DISH_RADIUS + DISH_RING_OUTSET
+    timer_w = max(fonts["body"].size(f"{v / 10.0:4.1f}s")[0] for v in range(0, 101))
+    max_n = max(CALIBRATION_N_TRIALS, MAIN_BLOCK_N_TRIALS)
+    label_w = max(fonts["small"].size(f"Samples left: {n}")[0] for n in range(1, max_n + 1))
+    bar = (WIDTH - PB_PAD - PB_W, PB_PAD, PB_W, PB_H)
+    label = (WIDTH - PB_PAD - PB_W, PB_PAD + PB_H + 6, label_w, fonts["small"].get_height())
+    return {
+        "AID": _union(*banner),
+        "STIM": (center[0] - r, center[1] - r, 2 * r, 2 * r),
+        "TIMER": (PB_PAD, PB_PAD, timer_w, fonts["body"].get_height()),
+        "PROGRESS": _union(bar, label),
+    }
+
+
+def aoi_gap(name_a, a, name_b, b):
+    """Shortest distance (px) between two AOI regions (0 if they touch or overlap).
+    RECTANGLE regions are (x, y, w, h); an ELLIPSE region is its bounding box and must be a circle."""
+    def circle(rect):
+        if abs(rect[2] - rect[3]) > 1e-6:
+            raise ValueError("elliptical AOIs must be circles")
+        return (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0), rect[2] / 2.0
+
+    ea, eb = AOI_SHAPES.get(name_a) == "ELLIPSE", AOI_SHAPES.get(name_b) == "ELLIPSE"
+    if ea and eb:
+        (ca, ra), (cb, rb) = circle(a), circle(b)
+        return max(0.0, math.hypot(ca[0] - cb[0], ca[1] - cb[1]) - ra - rb)
+    if ea or eb:
+        (c, r), rect = (circle(a), b) if ea else (circle(b), a)
+        nx = min(max(c[0], rect[0]), rect[0] + rect[2])
+        ny = min(max(c[1], rect[1]), rect[1] + rect[3])
+        return max(0.0, math.hypot(c[0] - nx, c[1] - ny) - r)
+    dx = max(b[0] - (a[0] + a[2]), a[0] - (b[0] + b[2]), 0.0)
+    dy = max(b[1] - (a[1] + a[3]), a[1] - (b[1] + b[3]), 0.0)
+    return math.hypot(dx, dy)
+
+
+def compute_aoi_layout(fonts):
+    """
+    Padded AOIs {name: (x, y, w, h, pad)}: each region padded by AOI_PAD_DEG,
+    or by (gap - AOI_MIN_SEPARATION_PX) / 2 to its nearest neighbour when that
+    is smaller, so padded AOIs stay at least AOI_MIN_SEPARATION_PX apart.
+    """
+    nominal = AOI_PAD_DEG * current_px_per_deg()
+    raw = aoi_regions_unpadded(fonts)
+    out = {}
+    for name in AOI_NAMES:
+        gaps = [aoi_gap(name, raw[name], other, raw[other]) for other in AOI_NAMES if other != name]
+        pad = min([nominal] + [(g - AOI_MIN_SEPARATION_PX) / 2.0 for g in gaps])
+        if pad < 0:
+            raise ValueError(f"AOI {name} is closer than {AOI_MIN_SEPARATION_PX} px to another AOI")
+        x, y, w, h = raw[name]
+        out[name] = (x - pad, y - pad, w + 2 * pad, h + 2 * pad, pad)
+    return out
+
+
+def aois_separated(layout, min_gap=0.5):
+    """Every pair of padded AOIs is more than ``min_gap`` px apart (exact shapes)."""
+    return all(aoi_gap(p, layout[p][:4], q, layout[q][:4]) > min_gap
+               for i, p in enumerate(AOI_NAMES) for q in AOI_NAMES[i + 1:])
+
+
+def configure_aoi_layout(fonts):
+    """Set the module AOI layout from the task fonts and the current screen geometry."""
+    global AOI_LAYOUT
+    layout = compute_aoi_layout(fonts)
+    if not aois_separated(layout):
+        raise RuntimeError("padded AOIs overlap")
+    AOI_LAYOUT = layout
+    return AOI_LAYOUT
+
+
+def aoi_result_fields():
+    """Screen geometry and padded AOI columns for the trial CSV (blank without an AOI layout)."""
+    if not AOI_LAYOUT:
+        return dict.fromkeys(GEOMETRY_TRIAL_FIELDS + AOI_TRIAL_FIELDS)
+    out = {
+        "screen_width_px": WIDTH, "screen_height_px": HEIGHT,
+        "screen_width_cm": SCREEN_WIDTH_CM, "view_distance_cm": VIEW_DISTANCE_CM,
+        "px_per_deg": round(current_px_per_deg(), 4), "aoi_pad_deg": AOI_PAD_DEG,
+    }
+    for name in AOI_NAMES:
+        for part, v in zip(AOI_PARTS, AOI_LAYOUT[name]):
+            out[f"aoi_{name.lower()}_{part}"] = round(float(v), 4)
+    return out
+
+
+def draw_aoi_outlines(screen):
+    """--show-aois (development only): the padded AOIs as thin dark-grey outlines."""
+    for name in AOI_NAMES:
+        x, y, w, h = AOI_LAYOUT[name][:4]
+        rect = pygame.Rect(int(round(x)), int(round(y)), int(round(w)), int(round(h)))
+        if AOI_SHAPES[name] == "ELLIPSE":
+            pygame.draw.ellipse(screen, DARK_GREY, rect, 1)
+        else:
+            pygame.draw.rect(screen, DARK_GREY, rect, 1)
+
+
 def parse_cli_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -2561,7 +2723,22 @@ def parse_cli_args(argv=None):
         help="DEVELOPMENT ONLY: continue if vsync cannot be verified (recorded as display_sync="
              "'unverified_override'). Never use for data collection.",
     )
+    parser.add_argument("--eyetracker", choices=ET_MODES, default="eyelink",
+                        help="eyelink (real tracker; stops if it cannot connect), dummy (pylink dummy mode), "
+                             "simulated (no pylink: synthetic gaze, Mac pilots and tests) or none.")
+    parser.add_argument("--eyelink-ip", dest="eyelink_ip", default="100.1.1.1",
+                        help="EyeLink Host PC address (default 100.1.1.1).")
+    parser.add_argument("--screen-width-cm", dest="screen_width_cm", type=float,
+                        default=SCREEN_WIDTH_CM_DEFAULT,
+                        help="Visible width of the screen image in cm (MEASURE in the lab; placeholder 53).")
+    parser.add_argument("--view-distance-cm", dest="view_distance_cm", type=float,
+                        default=VIEW_DISTANCE_CM_DEFAULT,
+                        help="Eye-to-screen distance at the chin rest in cm (MEASURE in the lab; placeholder 60).")
+    parser.add_argument("--show-aois", dest="show_aois", action="store_true", default=False,
+                        help="DEVELOPMENT ONLY: outline the padded AOIs on trial frames.")
     args = parser.parse_args(argv)
+    if not (args.screen_width_cm > 0 and args.view_distance_cm > 0):
+        parser.error("--screen-width-cm and --view-distance-cm must be positive")
 
     if args.block is not None:
         args.block = args.block.upper()
@@ -2802,7 +2979,8 @@ def show_block_intro(screen, clock, fonts, block_cfg, key_black_name, key_white_
     )
     pygame.display.flip()
     wait_for_keypress(clock, min_show_ms=250)
-    fixation_cross_screen(screen, clock, FIXATION_DURATION_MS)
+    # The fixation cross is shown inside each recorded trial (run_single_trial),
+    # after the block's eye-tracker set-up (et_start_block).
 
 
 def planned_trial(block_state, trial_index):
@@ -2890,6 +3068,9 @@ def draw_trial_frame(screen, dot_layer, dots, center, aid_payload, ui_payload, m
             transparency_level="none",
             dish_top_limit=center[1] - DISH_RADIUS,
         )
+
+    if SHOW_AOIS and AOI_LAYOUT:
+        draw_aoi_outlines(screen)
 
 
 def maybe_run_advanced_aid_phase(screen, clock, aid_payload, ui_payload, aid_onset_ms, now):
@@ -3004,10 +3185,16 @@ def build_trial_row(participant_id, run_timestamp, keymap, block_name, block_idx
         "max_flip_interval_s": trial_data["max_flip_interval_s"],
         "n_motion_steps": trial_data["n_motion_steps"],
         **{field: trial_data.get(field) for field in LUMINANCE_FIELDS},
+        "fixation_onset_s": trial_data.get("fixation_onset_s"),
+        "feedback_onset_s": trial_data.get("feedback_onset_s"),
+        # eye tracking (python/eyetracker.py) and the padded AOIs (px)
+        **{field: trial_data.get(field) for field in ET_TRIAL_FIELDS},
+        **{field: trial_data.get(field) for field in GEOMETRY_TRIAL_FIELDS + AOI_TRIAL_FIELDS},
     }
 
 
-def maybe_show_feedback(screen, clock, fonts, response, correct, feedback_on):
+def maybe_show_feedback(screen, clock, fonts, response, correct, feedback_on, on_onset=None):
+    """Self-paced feedback screen; ``on_onset()`` is called right after its first flip."""
     if not feedback_on:
         return None
 
@@ -3032,6 +3219,7 @@ def maybe_show_feedback(screen, clock, fonts, response, correct, feedback_on):
         prompt_font=fonts["body"],
         prompt_color=TEXT_COLOR,
         min_show_ms=250,
+        on_first_flip=on_onset,
     )
     return feedback_msg
 
@@ -3048,8 +3236,14 @@ def motion_steps_due(elapsed_s, steps_done):
 
 
 def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, block_state,
-                  trials_left, trial_number, timing, responses):
-    """Prepare and present the stimulus while native input records independently."""
+                  trials_left, trial_number, timing, responses, tracker=None, trialid=""):
+    """
+    Prepare and present the stimulus while native input records independently.
+    The tracker's response window runs from the onset timestamp to the response
+    or deadline: STIM_ONSET is the only message sent in it, and no blocking
+    tracker call may happen there (BaseTracker raises).
+    """
+    tracker = tracker if tracker is not None else NullTracker(clock_fn=timing.now)
     vblack_prop, delta_realised = pick_trial_vblack_prop(block_state, trial_number - 1)
     dots, n_vblack, n_vwhite = make_trial_dots(N_DOTS, vblack_prop, center, DISH_RADIUS)
     stimulus = "BLACK" if n_vblack > n_vwhite else "WHITE"
@@ -3132,31 +3326,37 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
     if aid_visible and aid_onset_s is None:
         aid_onset_s = onset_s  # Simultaneous advice shares the stimulus flip.
 
-    # Do not flush after onset: valid post-onset keys may already be queued.
-    while responses.response is None:
-        handle_control_events()
-        fence_s = timing.now()
-        responses.consume(timing.drain())
-        responses.expire(fence_s)  # Drain before expiring, even on a late frame.
-        if responses.response is not None:
-            break
+    # ---- response window: the onset timestamp exists; non-blocking messages only ----
+    tracker.begin_response_window(responses.onset_s)
+    try:
+        tracker.message(f"STIM_ONSET {trialid}".strip(), timing.now() - responses.onset_s)
+        # Do not flush after onset: valid post-onset keys may already be queued.
+        while responses.response is None:
+            handle_control_events()
+            fence_s = timing.now()
+            responses.consume(timing.drain())
+            responses.expire(fence_s)  # Drain before expiring, even on a late frame.
+            if responses.response is not None:
+                break
 
-        # Paces frames only without vsync; native keyboard acquisition is asynchronous.
-        clock.tick(FRAME_RATE_CAP)
-        elapsed_s = timing.now() - onset_s
-        elapsed_ms = elapsed_s * 1000.0
-        if block_cfg["AUTOMATION_ON"] and AID_ONSET_MS > 0:
-            aid_render_payload["visible"] = elapsed_ms >= AID_ONSET_MS
-        ms_left = None if TRIAL_DEADLINE_MS is None else max(0.0, TRIAL_DEADLINE_MS - elapsed_ms)
-        # This frame appears at the next vblank, about one period from now.
-        steps = motion_steps_due(elapsed_s + frame_period_s, motion_steps)
-        for _ in range(steps):
-            update_dots(dots, center, DISH_RADIUS)
-        motion_steps += steps
-        flip_s = draw_frame(ms_left)
-        flips.record(flip_s)
-        if aid_render_payload["visible"] and aid_onset_s is None:
-            aid_onset_s = flip_s
+            # Paces frames only without vsync; native keyboard acquisition is asynchronous.
+            clock.tick(FRAME_RATE_CAP)
+            elapsed_s = timing.now() - onset_s
+            elapsed_ms = elapsed_s * 1000.0
+            if block_cfg["AUTOMATION_ON"] and AID_ONSET_MS > 0:
+                aid_render_payload["visible"] = elapsed_ms >= AID_ONSET_MS
+            ms_left = None if TRIAL_DEADLINE_MS is None else max(0.0, TRIAL_DEADLINE_MS - elapsed_ms)
+            # This frame appears at the next vblank, about one period from now.
+            steps = motion_steps_due(elapsed_s + frame_period_s, motion_steps)
+            for _ in range(steps):
+                update_dots(dots, center, DISH_RADIUS)
+            motion_steps += steps
+            flip_s = draw_frame(ms_left)
+            flips.record(flip_s)
+            if aid_render_payload["visible"] and aid_onset_s is None:
+                aid_onset_s = flip_s
+    finally:
+        window_stats = tracker.end_response_window()
 
     return {
         "vblack_prop": vblack_prop,
@@ -3167,25 +3367,135 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
         "aid_correct": aid_correct,
         "aid_onset_ms_rel": None if aid_onset_s is None else (aid_onset_s - onset_s) * 1000.0,
         "n_motion_steps": motion_steps,
+        "response_key": "" if responses.response_event is None else str(responses.response_event.key),
+        **window_stats,
         **lum_fields,
         **flips.summary(),
         **responses.result(),
     }, delta_realised
 
 
+def block_condition_label(block_name):
+    """CALIBRATION / MANUAL / HIGH (95% aid) / LOW (65% aid), as sent in !V TRIAL_VAR condition."""
+    name = str(block_name).upper()
+    acc = AID_ACCURACY_BY_BLOCK.get(name)
+    if acc is None:
+        return name
+    return "HIGH" if acc == AID_ACCURACY_HIGH else "LOW"
+
+
+def trial_outcome(response, correct):
+    return "too_slow" if response == "TIMEOUT" else ("correct" if correct else "incorrect")
+
+
+def et_trial_vars(block_cfg, et_context, trial_data, outcome, aoi_fields):
+    """!V TRIAL_VAR name/value pairs for Data Viewer (and the simulated tracker)."""
+    aided = bool(block_cfg["AUTOMATION_ON"])
+    rt_s = trial_data.get("rt_s")
+    lum = trial_data.get("stim_lum_diff_pct")
+    return [
+        ("block", et_context.get("block", block_cfg["name"])),
+        ("block_idx", et_context.get("block_idx", block_cfg.get("block_idx", ""))),
+        ("trial", et_context.get("trial_idx", "")),
+        ("condition", et_context.get("condition", block_condition_label(block_cfg["name"]))),
+        ("reliability", block_cfg["AID_ACCURACY"] if aided else "NA"),
+        ("stimulus", trial_data["stimulus"]),
+        ("vblack_prop", round(float(trial_data["vblack_prop"]), 6)),
+        ("aid_label", trial_data["aid_label"] if aided else "NONE"),
+        ("aid_correct", int(bool(trial_data["aid_correct"])) if aided else "NA"),
+        ("response", trial_data["response"]),
+        ("rt_ms", "NA" if rt_s is None else f"{rt_s * 1000.0:.3f}"),
+        ("outcome", outcome),
+        ("stim_lum_diff_pct", "NA" if lum is None else lum),
+        # Exact padded AOIs (px), as in the CSV (IAREA coordinates are whole pixels).
+        *[(f"aoi_{name.lower()}_{part}", "" if aoi_fields.get(f"aoi_{name.lower()}_{part}") is None
+           else aoi_fields[f"aoi_{name.lower()}_{part}"])
+          for name in AOI_NAMES for part in ("x", "y", "w", "h")],
+    ]
+
+
 def run_single_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, block_state,
-                     trials_left, trial_number, global_trial_index, run_timestamp, timing):
+                     trials_left, trial_number, global_trial_index, run_timestamp, timing,
+                     tracker=None, et_context=None):
+    """
+    One trial: fixation, sample, response, feedback, staircase update.
+
+    Eye tracking (tracker; NullTracker when None): TRIALID and start_recording
+    (100 ms pre-roll) before the fixation cross, FIXATION_ONSET, STIM_ONSET at
+    the onset flip (the only message inside the response window, sent after the
+    onset timestamp exists), RESPONSE / TIMEOUT (offset from the key timestamp /
+    deadline), FEEDBACK_ONSET and FEEDBACK_END around the self-paced feedback
+    screen, then the !V IAREA areas and !V TRIAL_VARs, TRIAL_RESULT and
+    stop_recording (100 ms post-roll). No blocking tracker call happens between
+    the onset timestamp and the response or deadline.
+    """
+    tracker = tracker if tracker is not None else NullTracker(clock_fn=timing.now)
+    et_context = dict(et_context or {})
+    trialid = str(et_context.get("trialid") or f"B{block_cfg.get('block_idx', 0)}T{trial_number}")
+    aoi_fields = aoi_result_fields()
+
+    # ---- eye tracker: trial start (blocking calls are allowed here) ----
+    tracker.message(f"TRIALID {trialid}")
+    tracker.start_recording()
+    clock_pair = tracker.clock_pair()
+
+    # ---- fixation cross (recorded: pupil baseline) ----
+    fix = fixation_cross_screen(screen, clock, FIXATION_DURATION_MS, clock_fn=timing.now)
+    fix_onset = fix.get("onset_s") if isinstance(fix, dict) else None
+    tracker.message("FIXATION_ONSET", None if fix_onset is None else timing.now() - fix_onset)
+
     # Acquisition starts before preparation and stops before feedback/waits.
     with timing.trial(keymap) as responses:
         trial_data, delta_realised = present_trial(
             screen, clock, dot_layer, center, fonts, keymap, block_cfg, block_state,
-            trials_left, trial_number, timing, responses,
+            trials_left, trial_number, timing, responses, tracker=tracker, trialid=trialid,
         )
     response = trial_data["response"]
     stimulus = trial_data["stimulus"]
+    onset_s = trial_data["stimulus_onset_s"]
+    if response == "TIMEOUT":
+        deadline_s = (TRIAL_DEADLINE_MS or 0) / 1000.0
+        tracker.message("TIMEOUT", max(0.0, timing.now() - (onset_s + deadline_s)))
+    else:
+        tracker.message(f"RESPONSE {response} {trial_data['response_key']}",
+                        timing.now() - trial_data["response_timestamp_s"])
     correct = response == stimulus
     trial_data["correct"] = correct
-    feedback_msg = maybe_show_feedback(screen, clock, fonts, response, correct, block_cfg["TRIAL_FEEDBACK_ON"])
+
+    feedback_onsets = []
+    feedback_msg = maybe_show_feedback(screen, clock, fonts, response, correct, block_cfg["TRIAL_FEEDBACK_ON"],
+                                       on_onset=lambda: feedback_onsets.append(timing.now()))
+    if block_cfg["TRIAL_FEEDBACK_ON"]:
+        tracker.message("FEEDBACK_ONSET", timing.now() - feedback_onsets[0] if feedback_onsets else None)
+        tracker.message("FEEDBACK_END")
+
+    # ---- eye tracker: AOIs and trial variables (after feedback, so they never
+    # delay it), then the trial result and stop_recording (blocking, post-roll) ----
+    outcome = trial_outcome(response, correct)
+    if AOI_LAYOUT:
+        for i, name in enumerate(AOI_NAMES, 1):
+            x, y, w, h = AOI_LAYOUT[name][:4]
+            tracker.message(f"!V IAREA {AOI_SHAPES[name]} {i} {int(round(x))} {int(round(y))} "
+                            f"{int(round(x + w))} {int(round(y + h))} {name}", timing.now() - onset_s)
+    for name, value in et_trial_vars(block_cfg, et_context, trial_data, outcome, aoi_fields):
+        tracker.trial_var(name, value)
+    tracker.message(f"TRIAL_RESULT {({'correct': 1, 'incorrect': 0}).get(outcome, -1)}")
+    tracker.stop_recording()
+
+    et_onset = ""
+    if clock_pair.get("et_clock_tracker_ms", "") != "":
+        et_onset = clock_pair["et_clock_tracker_ms"] + (onset_s - clock_pair["et_clock_getsecs_s"]) * 1000.0
+    trial_data.update(
+        fixation_onset_s=fix_onset,
+        feedback_onset_s=feedback_onsets[0] if feedback_onsets else None,
+        et_mode=tracker.mode,
+        edf_file=tracker.edf_file_for_rows(),
+        et_trialid=trialid if tracker.mode != "none" else "",
+        et_onset_tracker_ms=et_onset,
+        **clock_pair,
+        **aoi_fields,
+    )
+
     step_down_now, step_up_now = update_staircase_state(
         block_state,
         correct,
@@ -3397,8 +3707,118 @@ def main():
     except display_timing.DisplayTimingError as exc:
         print(f"[DISPLAY TIMING ERROR] {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+    except EyeTrackerError as exc:
+        print(f"[EYE TRACKER ERROR] {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
     finally:
         pygame.quit()
+
+
+def et_geometry():
+    return {"screen_width_cm": SCREEN_WIDTH_CM, "view_distance_cm": VIEW_DISTANCE_CM,
+            "px_per_deg": round(current_px_per_deg(), 4), "fixation_xy": dish_center()}
+
+
+def et_block_paths(output_dir, participant_id, run_timestamp, block_idx, block_name):
+    stem = f"results_p{participant_id:03d}_{run_timestamp}_b{block_idx:02d}_{block_name}"
+    return os.path.join(output_dir, stem + ".edf")
+
+
+def eyetracking_csv_path(output_dir, participant_id, run_timestamp):
+    return os.path.join(output_dir, f"results_p{participant_id:03d}_{run_timestamp}_EYETRACKING.csv")
+
+
+def run_et_operator_screen(screen, clock, font, block_name):
+    """Before blocks 2+: the experimenter recalibrates (C) or goes on to the drift check (Enter / Space)."""
+    lines = [
+        "Eye tracker check",
+        "",
+        "Experimenter: press C to recalibrate the eye tracker,",
+        "or ENTER to continue to the drift check.",
+    ]
+    while True:
+        clock.tick(FPS)
+        for event in pygame.event.get():
+            if event.type == pygame.KEYDOWN:
+                if is_hard_quit_event(event):
+                    quit_clean()
+                if event.key == pygame.K_c:
+                    return "recalibrate"
+                if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                    return "continue"
+        draw_et_operator_state(screen, font, lines)
+        pygame.display.flip()
+
+
+def draw_et_operator_state(screen, font, lines):
+    screen.fill(BG)
+    draw_brightness_disc(screen)
+    gap = int(font.get_linesize() * 1.5)
+    y0 = dish_center()[1] - gap * len(lines) // 2
+    for i, line in enumerate(lines):
+        if line:
+            draw_text(screen, font, line, TEXT_COLOR, (WIDTH // 2, y0 + i * gap))
+
+
+def et_start_block(tracker, et_state, screen, clock, fonts, participant_id, run_timestamp, block_idx,
+                   block_name, output_dir):
+    """Per-block EDF, (re)calibration and drift check at the dish centre, before the block's first trial."""
+    info = {"calibration_done": 0}
+    if tracker.mode == "none":
+        return info
+    host = edf_host_name(block_idx, run_ts)
+    local = et_block_paths(output_dir, participant_id, run_timestamp, block_idx, block_name)
+    preamble = f"virus eye tracking participant {participant_id} block {block_name} run {run_timestamp}"
+    tracker.open_block_file(host, local, preamble=preamble)
+    if not et_state["calibrated"]:
+        info.update(tracker.calibrate())              # launch start: camera setup + calibration + validation
+        et_state["calibrated"] = True
+    elif run_et_operator_screen(screen, clock, fonts["body"], block_name) == "recalibrate":
+        info.update(tracker.calibrate())
+    info.update(tracker.drift_check(*dish_center()))
+    avg, mx = info.get("validation_avg_err_deg", ""), info.get("validation_max_err_deg", "")
+    if avg != "":
+        ok = info.get("validation_meets_recommendation", "") == "1"
+        print(f"[EYETRACKER] validation avg {avg} deg, max {mx} deg "
+              f"({'meets' if ok else 'DOES NOT meet'} the recommended avg < {RECOMMENDED_AVG_ERR_DEG} / "
+              f"max < {RECOMMENDED_MAX_ERR_DEG} deg)")
+    tracker.message(f"BLOCK_START {block_name} {block_idx}")
+    return info
+
+
+def et_end_block(tracker, et_state, participant_id, run_timestamp, pilot, block_idx, block_name, started,
+                 output_dir):
+    """BLOCK_END, close and transfer the block's EDF, and rewrite the launch's EYETRACKING csv."""
+    tracker.message(f"BLOCK_END {block_name} {block_idx}")
+    transfer = tracker.close_and_transfer()
+    row = dict.fromkeys(ET_BLOCK_FIELDS, "")
+    row.update(tracker.session_fields())
+    row.update({k: v for k, v in started.items() if k in row})
+    row.update(
+        participant_id=participant_id, run_timestamp=run_timestamp, pilot=int(bool(pilot)),
+        block=block_name, block_idx=int(block_idx), edf_host_name=tracker.edf_host_name,
+        edf_local_path=transfer.get("edf_local_path", ""),
+        edf_transfer_status=transfer.get("edf_transfer_status", ""),
+        edf_bytes=transfer.get("edf_bytes", ""), n_trials_recorded=tracker.n_trials_recorded,
+        blocking_calls_in_window=len(tracker.window_violations),
+        logged_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    )
+    et_state["rows"].append(row)
+    os.makedirs(output_dir, exist_ok=True)
+    path = eyetracking_csv_path(output_dir, participant_id, run_timestamp)
+    with open(path, "w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(ET_BLOCK_FIELDS))
+        writer.writeheader()
+        writer.writerows(et_state["rows"])
+    print(f"[EYETRACKER] {block_name}: {row['edf_transfer_status']} {row['edf_local_path']}")
+    return row
+
+
+def configure_geometry_from_args(args):
+    global SCREEN_WIDTH_CM, VIEW_DISTANCE_CM, SHOW_AOIS
+    SCREEN_WIDTH_CM = float(getattr(args, "screen_width_cm", SCREEN_WIDTH_CM_DEFAULT))
+    VIEW_DISTANCE_CM = float(getattr(args, "view_distance_cm", VIEW_DISTANCE_CM_DEFAULT))
+    SHOW_AOIS = bool(getattr(args, "show_aois", False))
 
 
 def run_experiment(args, timing):
@@ -3411,6 +3831,17 @@ def run_experiment(args, timing):
     initialize_ui_metrics(screen)
     fonts = load_ui_fonts()
     calibrate_brightness_disc()
+
+    # Screen geometry -> px/deg (from the real surface width) -> padded AOIs.
+    configure_geometry_from_args(args)
+    configure_aoi_layout(fonts)
+    print(f"[GEOMETRY] {WIDTH}x{HEIGHT} px, {SCREEN_WIDTH_CM} cm wide at {VIEW_DISTANCE_CM} cm: "
+          f"{current_px_per_deg():.2f} px/deg; AOI pads (deg): "
+          + ", ".join(f"{n} {AOI_LAYOUT[n][4] / current_px_per_deg():.2f}" for n in AOI_NAMES))
+
+    # Eye tracker (connects after the participant number).
+    tracker = make_tracker(getattr(args, "eyetracker", "eyelink"),
+                           ip=getattr(args, "eyelink_ip", None) or "100.1.1.1", clock_fn=timing.now)
 
     # Alpha dot layer (draw dots here, then blit to screen)
     dot_layer = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
@@ -3445,19 +3876,12 @@ def run_experiment(args, timing):
 
     # ---- key counterbalancing (every 6 participants; counterbalance table) ----
     km = key_mapping_for_participant(participant_id)
-    KEY_BLACK_NAME = km["key_black_name"]
-    KEY_WHITE_NAME = km["key_white_name"]
 
     print("[KEYMAP]", participant_id, "->",
-          f"{KEY_BLACK_NAME}=BLACK, {KEY_WHITE_NAME}=WHITE",
+          f"{km['key_black_name']}=BLACK, {km['key_white_name']}=WHITE",
           "(reversed)" if km["flip"] else "(standard)")
 
     center = dish_center()
-    calib_delta_mean = None
-    calib_delta_sd = None
-    all_results = []
-    all_postblock_slider_rows = []
-    all_questionnaire_rows = []
 
     blocks_to_run = choose_blocks_to_run(args, participant_id)
     write_display_check(output_dir, participant_id, run_timestamp, display_info)
@@ -3465,50 +3889,122 @@ def run_experiment(args, timing):
     # single-block launch (--block) continues the session's numbering.
     global_trial_index = session_trial_offset(participant_id, blocks_to_run[0]["name"], pilot=pilot)
 
+    # Connect (fails loudly for eyelink), send the set-up commands, calibration graphics on this window.
+    tracker.open_session(screen.get_size(), et_geometry(), screen=screen, bg_color=BG,
+                         fg_color=ELEMENT_COLOR, font=fonts["body"], backdrop=draw_brightness_disc)
+    print(f"[EYETRACKER] mode={tracker.mode} version={tracker.tracker_version!r}")
+    et_state = {"calibrated": False, "rows": []}
+    try:
+        perf_score = run_session_blocks(
+            screen, clock, dot_layer, center, fonts, km, timing, tracker, et_state, blocks_to_run,
+            participant_id, run_timestamp, pilot, output_dir, global_trial_index,
+            (prev_calib_delta_mean, prev_calib_delta_sd, prev_calib_delta_path),
+        )
+    finally:
+        if tracker.session_open:
+            tracker.close_session()
+
+    # Final end screen (ESC allowed ONLY here)
+    screen.fill(BG_INSTRUCTIONS)
+    draw_center_lines(
+        screen,
+        [
+            "EXPERIMENT COMPLETE",
+            f"Performance score: {perf_score:.1f}% correct",
+            "Please alert the experimenter now"
+        ],
+        fonts["body"],
+        TEXT_COLOR,
+        rect=(0, 0, WIDTH, HEIGHT),
+        line_spacing=S(14),
+        vert_center=True,
+    )
+    pygame.display.flip()
+
+    # gate ESC only (hard quit still works inside wait_for_keypress)
+    wait_for_keypress(clock, min_show_ms=250, require_key=pygame.K_ESCAPE)
+    quit_clean()
+
+
+def run_session_blocks(screen, clock, dot_layer, center, fonts, km, timing, tracker, et_state, blocks_to_run,
+                       participant_id, run_timestamp, pilot, output_dir, global_trial_index,
+                       previous_calibration):
+    """The launch's blocks; returns the performance score. Each block is one EDF."""
+    KEY_BLACK_NAME = km["key_black_name"]
+    KEY_WHITE_NAME = km["key_white_name"]
+    calib_delta_mean = None
+    calib_delta_sd = None
+    all_results = []
+    all_postblock_slider_rows = []
+    all_questionnaire_rows = []
+
     for blk in blocks_to_run:
         block_cfg = copy_block_config(blk)
         b_idx = int(block_cfg["SESSION_IDX"])     # position in the designed session
         block_cfg["block_idx"] = b_idx
         block_cfg["participant_id"] = participant_id
         show_block_intro(screen, clock, fonts, block_cfg, KEY_BLACK_NAME, KEY_WHITE_NAME)
+        et_started = et_start_block(tracker, et_state, screen, clock, fonts, participant_id, run_timestamp,
+                                    b_idx, block_cfg["name"], output_dir)
         block_state = prepare_block_state(
             block_cfg,
             participant_id,
             current_calibration=(calib_delta_mean, calib_delta_sd),
-            previous_calibration=(prev_calib_delta_mean, prev_calib_delta_sd, prev_calib_delta_path),
+            previous_calibration=previous_calibration,
         )
         block_results = []
-        for t in range(block_cfg["N_TRIALS"]):
-            trial_number = t + 1
-            trials_left = block_cfg["N_TRIALS"] - t
-            global_trial_index += 1
-            row = run_single_trial(
-                screen,
-                clock,
-                dot_layer,
-                center,
-                fonts,
-                km,
-                block_cfg,
-                block_state,
-                trials_left,
-                trial_number,
-                global_trial_index,
-                run_timestamp,
-                timing,
-            )
-            block_results.append(row)
-            all_results.append(row)
+        try:
+            for t in range(block_cfg["N_TRIALS"]):
+                trial_number = t + 1
+                trials_left = block_cfg["N_TRIALS"] - t
+                global_trial_index += 1
+                et_context = {
+                    "trialid": f"B{b_idx}T{trial_number}",
+                    "block": block_cfg["name"],
+                    "block_idx": b_idx,
+                    "trial_idx": trial_number,
+                    "condition": block_condition_label(block_cfg["name"]),
+                }
+                row = run_single_trial(
+                    screen,
+                    clock,
+                    dot_layer,
+                    center,
+                    fonts,
+                    km,
+                    block_cfg,
+                    block_state,
+                    trials_left,
+                    trial_number,
+                    global_trial_index,
+                    run_timestamp,
+                    timing,
+                    tracker=tracker,
+                    et_context=et_context,
+                )
+                block_results.append(row)
+                all_results.append(row)
 
-            if t != block_cfg["N_TRIALS"] - 1:
-                if not block_cfg["TRIAL_FEEDBACK_ON"]:
+                if t != block_cfg["N_TRIALS"] - 1 and not block_cfg["TRIAL_FEEDBACK_ON"]:
                     press_any_key_screen(
                         screen=screen,
                         clock=clock,
                         font=fonts["body"],
                         msg="Press any key to continue",
                     )
-                fixation_cross_screen(screen, clock, FIXATION_DURATION_MS)
+        except SystemExit:
+            # Hard quit mid-block: stop recording and still transfer the partial EDF.
+            try:
+                if tracker.recording:
+                    tracker.message("TRIAL_ABORTED")
+                    tracker.stop_recording()
+                et_end_block(tracker, et_state, participant_id, run_timestamp, pilot, b_idx,
+                             block_cfg["name"], et_started, output_dir)
+            except Exception as exc:  # never mask the quit
+                print(f"[EYETRACKER] could not close the block after a quit: {exc}", file=sys.stderr)
+            raise
+        et_end_block(tracker, et_state, participant_id, run_timestamp, pilot, b_idx, block_cfg["name"],
+                     et_started, output_dir)
 
         os.makedirs(output_dir, exist_ok=True)
         block_csv_path = os.path.join(
@@ -3558,28 +4054,7 @@ def run_experiment(args, timing):
             all_questionnaire_rows,
         )
 
-    perf_score = compute_performance_score(all_results)
-    
-    # Final end screen (ESC allowed ONLY here)
-    screen.fill(BG_INSTRUCTIONS)
-    draw_center_lines(
-        screen,
-        [
-            "EXPERIMENT COMPLETE",
-            f"Performance score: {perf_score:.1f}% correct",
-            "Please alert the experimenter now"
-        ],
-        fonts["body"],
-        TEXT_COLOR,
-        rect=(0, 0, WIDTH, HEIGHT),
-        line_spacing=S(14),
-        vert_center=True,
-    )
-    pygame.display.flip()
-
-    # gate ESC only (hard quit still works inside wait_for_keypress)
-    wait_for_keypress(clock, min_show_ms=250, require_key=pygame.K_ESCAPE)
-    quit_clean()
+    return compute_performance_score(all_results)
 
 
 if __name__ == "__main__":

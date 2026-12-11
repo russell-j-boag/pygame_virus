@@ -6,8 +6,10 @@ resolutions:
   * trial frames with 50/50 samples: CALIBRATION (no banner), MANUAL (masked
     "#####" banner), AUTOMATION1 (95%) and AUTOMATION2 (65%) with BLACK and WHITE
     recommendations, early / mid / late in a block (the progress bar fills);
-  * fixation (brightness disc + cross), feedback (CORRECT / INCORRECT / TOO SLOW)
-    and the in-block "Press any key to continue" prompt;
+  * fixation (brightness disc + cross), feedback (CORRECT / INCORRECT / TOO SLOW),
+    the in-block "Press any key to continue" prompt, the experimenter's eye-tracker
+    check and the EyeLink drift-check target (calibration graphics with the
+    brightness disc as backdrop);
 
 and checks that
 
@@ -41,8 +43,10 @@ sys.path.insert(0, str(ROOT / "python"))
 sys.path.insert(0, str(ROOT / "tests"))
 import numpy as np
 import pygame
+import types
 import virus_task as task
 import instructions
+import eyelink_pygame_display as eld
 
 TOLERANCE = 0.02
 RESOLUTIONS = ((1280, 720), (1920, 1080))
@@ -130,7 +134,37 @@ def render_frames(w, h, n_reps=2, seed=3):
         add(f"feedback {msg}")
     task.draw_press_any_key_state(screen, fonts["body"])
     add("press any key")
+    task.draw_et_operator_state(screen, fonts["body"], ["Eye tracker check", "",
+                                                        "Experimenter: press C to recalibrate the eye tracker,",
+                                                        "or ENTER to continue to the drift check."])
+    add("eye-tracker check")
+    disp = calibration_display(screen, task.current_px_per_deg() if task.AOI_LAYOUT else 37.9)
+    disp.draw_cal_target(*task.dish_center())
+    add("drift-check target")
+    disp.draw_cal_target(int(w * .1), int(h * .1))
+    add("calibration target (corner)")
     return frames
+
+
+def fake_pylink():
+    """Just enough of pylink for the custom display (pylink itself is tested in test_eyetracker)."""
+    class KeyInput:
+        def __init__(self, key, mod=0, state=0):
+            self.key, self.mod, self.state = key, mod, state
+    return types.SimpleNamespace(
+        EyeLinkCustomDisplay=object, KeyInput=KeyInput, ENTER_KEY=13, ESC_KEY=27, CURS_UP=18432,
+        CURS_DOWN=20480, CURS_LEFT=19200, CURS_RIGHT=19712, PAGE_UP=18688, PAGE_DOWN=20736,
+        F1_KEY=15104, F2_KEY=15360, F3_KEY=15616, F4_KEY=15872, F5_KEY=16128, F6_KEY=16384, F7_KEY=16640,
+        F8_KEY=16896, F9_KEY=17152, F10_KEY=17408, CR_HAIR_COLOR=1, PUPIL_HAIR_COLOR=2, PUPIL_BOX_COLOR=3,
+        SEARCH_LIMIT_BOX_COLOR=4, MOUSE_CURSOR_COLOR=5,
+    )
+
+
+def calibration_display(screen, px_per_deg=30.0, events=()):
+    """The task's calibration graphics as run_experiment configures them (tracker.open_session)."""
+    return eld.make_pygame_display(fake_pylink(), screen, bg_color=task.BG, fg_color=task.ELEMENT_COLOR,
+                                   px_per_deg=px_per_deg, flip=lambda: None, event_source=lambda: list(events),
+                                   backdrop=task.draw_brightness_disc)
 
 
 def luminance_table():
@@ -176,7 +210,7 @@ class LuminanceTests(unittest.TestCase):
     def test_every_condition_rendered(self):
         names = {r["frame"] for r in self.table}
         for needed in ("fixation", "trial CALIBRATION", "trial MANUAL", "feedback CORRECT", "feedback INCORRECT",
-                       "feedback TOO SLOW", "press any key",
+                       "feedback TOO SLOW", "press any key", "eye-tracker check", "drift-check target",
                        "trial AUTOMATION1 (0.95) aid BLACK", "trial AUTOMATION1 (0.95) aid WHITE",
                        "trial AUTOMATION2 (0.65) aid BLACK", "trial AUTOMATION2 (0.65) aid WHITE"):
             self.assertIn(needed, names)
@@ -273,6 +307,39 @@ class StimulusLuminanceTests(unittest.TestCase):
         self.assertEqual(row["lum_ref_5050"], round(task.LUM_REF_DISH, 6))
         black = row["vblack_prop"] > 0.5
         self.assertEqual(row["stim_lum_diff_pct"] < 0, black)
+
+
+class CalibrationDisplayTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pygame.init()
+
+    def test_backdrop_is_the_brightness_disc_and_targets_are_grey(self):
+        screen, _ = setup(1280, 720)
+        disp = calibration_display(screen, px_per_deg=25.0)
+        disp.setup_cal_display()
+        cx, cy = task.dish_center()
+        self.assertEqual(tuple(screen.get_at((5, 5)))[:3], task.BG)
+        self.assertEqual(tuple(screen.get_at((cx + 100, cy + 100)))[:3], task.BRIGHTNESS_DISC_COLOR)
+        disp.draw_cal_target(cx, cy)
+        ring = (disp.inner_r + disp.outer_r) // 2
+        self.assertEqual(tuple(screen.get_at((cx + ring, cy)))[:3], task.ELEMENT_COLOR)
+        self.assertEqual(tuple(screen.get_at((cx + disp.outer_r + 3, cy)))[:3], task.BRIGHTNESS_DISC_COLOR)
+        self.assertTrue(is_grey(screen))
+        disp.clear_cal_display()
+        self.assertEqual(tuple(screen.get_at((cx, cy)))[:3], task.BRIGHTNESS_DISC_COLOR)
+        self.assertEqual(disp.targets_drawn[-1], (cx, cy))
+
+    def test_key_translation(self):
+        pl = fake_pylink()
+        self.assertEqual(eld.pylink_key_code(pl, pygame.K_RETURN, "\r"), 13)
+        self.assertEqual(eld.pylink_key_code(pl, pygame.K_ESCAPE, "\x1b"), 27)
+        self.assertEqual(eld.pylink_key_code(pl, pygame.K_UP, ""), 18432)
+        self.assertEqual(eld.pylink_key_code(pl, pygame.K_c, "c"), ord("c"))
+        screen = pygame.display.set_mode((640, 360))
+        ev = [types.SimpleNamespace(type=pygame.KEYDOWN, key=pygame.K_RETURN, unicode="\r", mod=0)]
+        disp = calibration_display(screen, events=ev)
+        self.assertEqual([k.key for k in disp.get_input_key()], [13])
 
 
 class InstructionSlideTests(unittest.TestCase):

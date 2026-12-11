@@ -188,9 +188,12 @@ class TaskIntegrationTests(unittest.TestCase):
             self.assertTrue(timing.active, "Acquisition must begin before stimulus preparation.")
             timing.t += preparation_s
             return [], 2160, 1440
-        def feedback(*args):
+        def feedback(*args, **kwargs):
             self.assertFalse(timing.active, "Stop acquisition before waiting for feedback.")
             return "TOO SLOW" if args[3] == "TIMEOUT" else "CORRECT"
+        def fixation(*args, **kwargs):
+            self.assertFalse(timing.active, "The fixation cross comes before acquisition starts.")
+            return {"onset_s": timing.t}
         with ExitStack() as stack:
             stack.enter_context(patch.object(task, "DISH_RADIUS", 200, create=True))
             stack.enter_context(patch.object(task, "TRIAL_DEADLINE_MS", deadline_ms))
@@ -202,6 +205,7 @@ class TaskIntegrationTests(unittest.TestCase):
                 ("draw_trial_frame", timing.draw),
                 ("make_aid_recommendation", lambda *a, **k: ("BLACK", True)),
                 ("maybe_show_feedback", feedback),
+                ("fixation_cross_screen", fixation),
             ):
                 stack.enter_context(patch.object(task, name, value))
             for name in ("draw_progress_bar", "draw_samples_left_label", "draw_aid_recommendation_top_center"):
