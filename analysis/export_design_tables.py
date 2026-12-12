@@ -74,7 +74,6 @@ def design_constants() -> dict:
                        "scale_max": task.QUESTION_SCALE_MAX},
         aid_accuracy_by_block={name: acc for name, acc in task.AID_ACCURACY_BY_BLOCK.items() if acc is not None},
         masked_banner_blocks=[name for name, b in blocks.items() if b.get("SHOW_AID_MASKED")],
-        aid_transparency="none",
         aid_onset_ms=task.AID_ONSET_MS,
         deadline_s=task.TRIAL_DEADLINE_MS / 1000.0,
         n_dots=task.N_DOTS,

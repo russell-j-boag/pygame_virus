@@ -117,7 +117,7 @@ num_cols <- c("block_idx", "part", "trial", "block_trial_idx", "global_trial", "
               "et_n_msgs_in_window", "et_clock_getsecs_s", "et_clock_tracker_ms", "et_clock_gap_ms",
               geom_cols, aoi_cols)
 required <- unique(c("participant_id", "run_timestamp", "block", "key_black", "key_white", "keymap_flip",
-                     "block_order", "difficulty_mode", "aid_transparency_level", "stimulus", "aid_label",
+                     "block_order", "difficulty_mode", "stimulus", "aid_label",
                      "aid_correct", "response", "correct", "feedback", audit_cols, display_cols, et_cols, num_cols))
 missing <- setdiff(required, names(d))
 check(length(missing) == 0L, "all required columns present", missing)
@@ -154,11 +154,9 @@ check_rows(!aided | same(d$aid_correct, ifelse(d$aid_label == d$stimulus, "TRUE"
            "aid_correct == (aid_label == stimulus) on aided trials", d)
 check_rows(!aided | same(d$aid_accuracy_setting, unname(acc_by_block[d$block])),
            "aid_accuracy_setting == 0.95 (AUTOMATION1) / 0.65 (AUTOMATION2)", d)
-check_rows(!aided | (d$aid_transparency_level == design$aid_transparency & d$aid_onset_ms == design$aid_onset_ms &
-                       d$aid_onset_ms_rel == 0),
-           "aid transparency 'none' and aid onset 0 ms (with the samples) on aided trials", d)
-check_rows(aided | (is.na(d$aid_label) & is.na(d$aid_correct) & is.na(d$aid_accuracy_setting) &
-                      is.na(d$aid_transparency_level)),
+check_rows(!aided | (d$aid_onset_ms == design$aid_onset_ms & d$aid_onset_ms_rel == 0),
+           "aid onset 0 ms (with the samples) on aided trials", d)
+check_rows(aided | (is.na(d$aid_label) & is.na(d$aid_correct) & is.na(d$aid_accuracy_setting)),
            "aid fields empty on CALIBRATION and MANUAL trials (MANUAL shows the masked ##### banner)", d)
 
 # ---------------------------------------------------------------------------

@@ -184,7 +184,6 @@ BLOCKS = [
         N_PARTS=N_PARTS,
         AUTOMATION_ON=True,       # automation on
         AID_ACCURACY=AID_ACCURACY_HIGH,   # high reliability block
-        AID_TRANSPARENCY="none",
         STAIRCASE_ON=False,       # staircase off
         TARGET_ACC=0.80,          # not used (staircase off), but harmless
         FIXED_DELTA_ON=True,
@@ -197,7 +196,6 @@ BLOCKS = [
         N_PARTS=N_PARTS,
         AUTOMATION_ON=True,       # automation on
         AID_ACCURACY=AID_ACCURACY_LOW,    # low reliability block
-        AID_TRANSPARENCY="none",
         STAIRCASE_ON=False,       # staircase off
         TARGET_ACC=0.80,          # not used (staircase off), but harmless
         FIXED_DELTA_ON=True,
@@ -209,7 +207,6 @@ BLOCKS = [
 BLOCK_DEFAULTS = {
     "N_PARTS": 1,                 # CALIBRATION runs as one part
     "SHOW_AID_MASKED": False,
-    "AID_TRANSPARENCY": "none",   # this study never shows the aid's reasons (fixed at "none")
 }
 
 BLOCK_INSTRUCTIONS = {
@@ -427,7 +424,6 @@ VBLACK_PROPORTION_LEVELS = [0.40, 0.42, 0.44, 0.46, 0.48, 0.52, 0.54, 0.56, 0.58
 # >0  = aid delayed (ms after dot onset)
 # <0  = aid advanced (ms before dot onset)
 AID_ONSET_MS = 0
-AID_TRANSPARENCY_LEVELS = {"none", "low", "high"}
 
 # -----------------------------
 # Adaptive staircase (manual-only)
@@ -2179,7 +2175,7 @@ def run_instructions(screen, font_title, font_body, font_body_bold, clock,
         pygame.display.flip()
   
   
-def get_block_instruction_payload(block_name: str, block_cfg=None) -> dict:
+def get_block_instruction_payload(block_name: str) -> dict:
     """
     Returns {"title": str, "slides": list[str]}
     """
@@ -2191,8 +2187,8 @@ def get_block_instruction_payload(block_name: str, block_cfg=None) -> dict:
     return {"title": f"{block_name} BLOCK", "slides": ["Instructions"]}
   
   
-def block_title(block_name: str, block_cfg=None) -> str:
-    return get_block_instruction_payload(block_name, block_cfg=block_cfg)["title"]
+def block_title(block_name: str) -> str:
+    return get_block_instruction_payload(block_name)["title"]
   
 
 def run_block_instructions(
@@ -2201,10 +2197,9 @@ def run_block_instructions(
     font_body,
     clock,
     block_name: str,
-    block_cfg=None,
     min_show_ms=250
 ):
-    payload = get_block_instruction_payload(block_name, block_cfg=block_cfg)
+    payload = get_block_instruction_payload(block_name)
     title = payload["title"]
     slides = payload["slides"]
 
@@ -2547,42 +2542,23 @@ def draw_aid_recommendation_top_center(
     font_main,    # large font for recommendation
     rec_label,
     show_value=True,
-    transparency_level="none",
-    evidence_black_pct=None,
-    evidence_white_pct=None,
     dish_top_limit=None,
 ):
     cx = WIDTH // 2
     top_padding = S(8)
     line_gap = max(1, S(4))
-    detail_font = load_font(FONT_LIGHT, max(10, S(FONT_SMALL_BASE - 1)))
 
     img_label = font_label.render("AID JUDGES:", True, AID_TEXT_COLOR)
     img_main = None
-    detail_imgs = []
 
     if show_value:
         phrase = f"{rec_label}"
         col = AID_TEXT_COLOR if rec_label == "#####" else COLOR_TOKENS_AID.get(rec_label, AID_TEXT_COLOR)
         img_main = font_main.render(phrase, True, col)
 
-        detail_lines = []
-        if transparency_level in ("low", "high"):
-            detail_lines.append(f"Reason: The available evidence favors {rec_label}")
-
-        if transparency_level == "high":
-            detail_lines.append(
-                f"Basis: Stimulus scan estimates {evidence_black_pct:.1f}% BLACK and {evidence_white_pct:.1f}% WHITE"
-            )
-            detail_lines.append("Decision rule: Choose the higher-evidence category")
-
-        detail_imgs = [detail_font.render(line, True, AID_TEXT_COLOR) for line in detail_lines]
-
     total_height = img_label.get_height()
     if img_main is not None:
         total_height += line_gap + img_main.get_height()
-    if detail_imgs:
-        total_height += len(detail_imgs) * line_gap + sum(img.get_height() for img in detail_imgs)
 
     y0 = top_padding
     if dish_top_limit is not None:
@@ -2593,26 +2569,14 @@ def draw_aid_recommendation_top_center(
     screen.blit(img_label, (cx - img_label.get_width() // 2, y0))
 
     value_rect = None
-    detail_rects = []
     if img_main is not None:
         current_y = y0 + img_label.get_height() + line_gap
         value_rect = img_main.get_rect(midtop=(cx, current_y))
         screen.blit(img_main, value_rect)
-        current_y = value_rect.bottom + line_gap
-
-        for detail_img in detail_imgs:
-            if transparency_level == "low":
-                detail_rect = detail_img.get_rect(midtop=(cx, current_y))
-            else:
-                detail_rect = detail_img.get_rect(midtop=(cx, current_y))
-            screen.blit(detail_img, detail_rect)
-            detail_rects.append(detail_rect)
-            current_y = detail_rect.bottom + line_gap
 
     return {
         "label_rect": img_label.get_rect(midtop=(cx, y0)),
         "value_rect": value_rect,
-        "detail_rects": detail_rects,
     }
 
 
@@ -2638,8 +2602,7 @@ def aoi_regions_unpadded(fonts):
     banner = []
     for label in ("BLACK", "WHITE", "#####"):
         lay = draw_aid_recommendation_top_center(scratch, fonts["aid_label"], fonts["aid"], label,
-                                                 show_value=True, transparency_level="none",
-                                                 dish_top_limit=center[1] - DISH_RADIUS)
+                                                 show_value=True, dish_top_limit=center[1] - DISH_RADIUS)
         banner += [tuple(lay["label_rect"]), tuple(lay["value_rect"])]
     r = DISH_RADIUS + DISH_RING_OUTSET
     timer_w = max(fonts["body"].size(f"{v / 10.0:4.1f}s")[0] for v in range(0, 101))
@@ -3011,12 +2974,6 @@ def resolve_fixed_delta_source(block_name, participant_id, fixed_delta_value, cu
 
 def prepare_block_state(block_cfg, participant_id, current_calibration, previous_calibration):
     difficulty_mode = resolve_difficulty_mode(block_cfg)
-    transparency = block_cfg.get("AID_TRANSPARENCY", "none")
-    if transparency not in AID_TRANSPARENCY_LEVELS:
-        raise ValueError(
-            f"Unsupported AID_TRANSPARENCY '{transparency}' for block '{block_cfg['name']}'. "
-            f"Valid values: {sorted(AID_TRANSPARENCY_LEVELS)}"
-        )
     fixed_delta_mean = None
     fixed_delta_sd = None
 
@@ -3051,7 +3008,6 @@ def prepare_block_state(block_cfg, participant_id, current_calibration, previous
         "difficulty_mode": difficulty_mode,
         "fixed_delta_mean": fixed_delta_mean,
         "fixed_delta_sd": fixed_delta_sd,
-        "aid_transparency": transparency,
         "trial_plan": trial_plan,
         "vblack_props": vblack_props,
         "delta_mean": DELTA_INIT,
@@ -3080,14 +3036,13 @@ def show_block_intro(screen, clock, fonts, block_cfg, key_black_name, key_white_
         font_body=fonts["body"],
         clock=clock,
         block_name=block_cfg["name"],
-        block_cfg=block_cfg,
         min_show_ms=250,
     )
 
     screen.fill(BG_INSTRUCTIONS)
     draw_center_lines(
         screen,
-        [block_title(block_cfg["name"], block_cfg=block_cfg), "Press any key to begin"],
+        [block_title(block_cfg["name"]), "Press any key to begin"],
         fonts["body"],
         TEXT_COLOR,
         rect=(0, 0, WIDTH, HEIGHT),
@@ -3199,9 +3154,6 @@ def draw_trial_frame(screen, dot_layer, dots, center, aid_payload, ui_payload, m
             fonts["aid"],
             aid_payload["label"],
             show_value=aid_payload["visible"],
-            transparency_level=aid_payload["transparency_level"],
-            evidence_black_pct=aid_payload["evidence_black_pct"],
-            evidence_white_pct=aid_payload["evidence_white_pct"],
             dish_top_limit=center[1] - DISH_RADIUS,
         )
     elif aid_payload["mode"] == "masked":
@@ -3211,7 +3163,6 @@ def draw_trial_frame(screen, dot_layer, dots, center, aid_payload, ui_payload, m
             fonts["aid"],
             rec_label="#####",
             show_value=True,
-            transparency_level="none",
             dish_top_limit=center[1] - DISH_RADIUS,
         )
 
@@ -3243,9 +3194,6 @@ def maybe_run_advanced_aid_phase(screen, clock, aid_payload, ui_payload, aid_ons
             ui_payload["fonts"]["aid"],
             aid_payload["label"],
             show_value=True,
-            transparency_level=aid_payload["transparency_level"],
-            evidence_black_pct=aid_payload["evidence_black_pct"],
-            evidence_white_pct=aid_payload["evidence_white_pct"],
         )
 
         pygame.display.flip()
@@ -3315,7 +3263,6 @@ def build_trial_row(participant_id, run_timestamp, keymap, block_name, block_idx
         "n_vwhite": trial_data["n_vwhite"],
         "auto_on": 1 if block_cfg["AUTOMATION_ON"] else 0,
         "aid_accuracy_setting": block_cfg["AID_ACCURACY"] if block_cfg["AUTOMATION_ON"] else None,
-        "aid_transparency_level": block_state["aid_transparency"] if block_cfg["AUTOMATION_ON"] else None,
         "stimulus": trial_data["stimulus"],
         "aid_label": trial_data["aid_label"],
         "aid_correct": trial_data["aid_correct"],
@@ -3410,9 +3357,6 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
     else:
         aid_label, aid_correct = None, None
 
-    evidence_black_pct = (n_vblack / N_DOTS) * 100.0
-    evidence_white_pct = (n_vwhite / N_DOTS) * 100.0
-
     ui_payload = {
         "fonts": fonts,
         "key_names": {"black": keymap["key_black_name"], "white": keymap["key_white_name"]},
@@ -3422,9 +3366,6 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
     aid_render_payload = {
         "label": aid_label,
         "visible": False,
-        "transparency_level": block_state["aid_transparency"],
-        "evidence_black_pct": evidence_black_pct,
-        "evidence_white_pct": evidence_white_pct,
     }
 
     aid_visible = False

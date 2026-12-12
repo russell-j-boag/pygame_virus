@@ -52,7 +52,7 @@ of effort, and every trial records how bright its sample actually was.
   two dots).
 - The original 10 s response deadline and block instructions (without the
   transparency study's slide, so they match the ATC task); the aid shows
-  its label only (transparency fixed at "none"), at sample onset.
+  its label only, at sample onset.
 - Post-block sliders after every block (own accuracy; also the aid's accuracy
   after aided blocks) and the trust questionnaire after each aided block; for a
   condition, after its second part.

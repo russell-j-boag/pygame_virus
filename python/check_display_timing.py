@@ -93,8 +93,7 @@ def run(seconds, fullscreen):
     center = task.dish_center()
     period = dt.nominal_period_s(info, task.FPS)
     ui = {"fonts": fonts, "key_names": {"black": "D", "white": "J"}, "trials_left": 50, "n_trials": 100}
-    aid = {"mode": "automation", "label": "BLACK", "visible": True, "transparency_level": "none",
-           "evidence_black_pct": None, "evidence_white_pct": None}
+    aid = {"mode": "automation", "label": "BLACK", "visible": True}
     pyclock = pygame.time.Clock()
 
     flips, work = [], []

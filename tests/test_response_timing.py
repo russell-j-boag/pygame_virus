@@ -184,7 +184,7 @@ class TaskIntegrationTests(unittest.TestCase):
         cfg.update(cfg_changes or {})
         state = dict(difficulty_mode="staircase" if block_idx == 1 else "fixed_delta",
                      fixed_delta_mean=.1, fixed_delta_sd=.01,
-                     aid_transparency=cfg["AID_TRANSPARENCY"], delta_mean=.2)
+                     delta_mean=.2)
         def prepare(*args):
             self.assertTrue(timing.active, "Acquisition must begin before stimulus preparation.")
             timing.t += preparation_s
@@ -237,32 +237,29 @@ class TaskIntegrationTests(unittest.TestCase):
                 self.assertAlmostEqual(row["rt_s"], .150123456, places=11)
                 self.assertGreaterEqual(row["response_readout_delay_s"], 0)
 
-    def test_both_mappings_all_blocks_and_transparency(self):
+    def test_both_mappings_all_blocks(self):
         for pid in (1, 7):
             for block_idx in range(1, 5):
-                for transparency in ("none", "low", "high"):
-                    with self.subTest(pid=pid, block=block_idx, transparency=transparency):
-                        key = task.key_mapping_for_participant(pid)["key_black_name"]
-                        timing = FakeTiming([event(key, 1000.1)])
-                        row, state = self.run_trial(timing, pid, block_idx,
-                                                    cfg_changes={"AID_TRANSPARENCY": transparency})
-                        self.assertTrue(row["correct"])
-                        self.assertEqual(row["keymap_flip"], pid == 7)
-                        self.assertEqual(row["rt_ms"], 1000 * row["rt_s"])
-                        if block_idx >= 3:
-                            self.assertEqual(row["auto_on"], 1)
-                            self.assertEqual(row["aid_accuracy_setting"], .95 if block_idx == 3 else .65)
-                            self.assertEqual(row["aid_transparency_level"], transparency)
-                            self.assertEqual(timing.frames[0][0]["transparency_level"], transparency)
-                            self.assertTrue(timing.frames[0][0]["visible"])
-                            self.assertEqual(row["aid_onset_ms_rel"], 0)
-                        else:
-                            self.assertEqual(row["auto_on"], 0)
-                            self.assertIsNone(row["aid_onset_ms_rel"])
-                            self.assertEqual(timing.frames[0][0]["mode"], "masked" if block_idx == 2 else "none")
-                        if block_idx == 1:
-                            self.assertLess(state["delta_mean"], .2)
-                        self.assertTrue(timing.closed)
+                with self.subTest(pid=pid, block=block_idx):
+                    key = task.key_mapping_for_participant(pid)["key_black_name"]
+                    timing = FakeTiming([event(key, 1000.1)])
+                    row, state = self.run_trial(timing, pid, block_idx)
+                    self.assertTrue(row["correct"])
+                    self.assertEqual(row["keymap_flip"], pid == 7)
+                    self.assertEqual(row["rt_ms"], 1000 * row["rt_s"])
+                    self.assertNotIn("aid_transparency_level", row)   # the transparency study's column
+                    if block_idx >= 3:
+                        self.assertEqual(row["auto_on"], 1)
+                        self.assertEqual(row["aid_accuracy_setting"], .95 if block_idx == 3 else .65)
+                        self.assertTrue(timing.frames[0][0]["visible"])
+                        self.assertEqual(row["aid_onset_ms_rel"], 0)
+                    else:
+                        self.assertEqual(row["auto_on"], 0)
+                        self.assertIsNone(row["aid_onset_ms_rel"])
+                        self.assertEqual(timing.frames[0][0]["mode"], "masked" if block_idx == 2 else "none")
+                    if block_idx == 1:
+                        self.assertLess(state["delta_mean"], .2)
+                    self.assertTrue(timing.closed)
 
     def test_design_and_complete_twelve_participant_cycle(self):
         self.assertEqual(task.TRIAL_DEADLINE_MS, 10000)
@@ -387,7 +384,7 @@ class TaskIntegrationTests(unittest.TestCase):
         timing = FakeTiming()
         screen = types.SimpleNamespace(fill=lambda *a: None)
         ui = {"fonts": {"small": None, "aid_label": None, "aid": None}, "trials_left": 10, "n_trials": 10}
-        aid = dict(label="BLACK", transparency_level="none", evidence_black_pct=60, evidence_white_pct=40)
+        aid = dict(label="BLACK")
         with ExitStack() as stack:
             for name in ("draw_progress_bar", "draw_samples_left_label", "draw_aid_recommendation_top_center"):
                 stack.enter_context(patch.object(task, name))

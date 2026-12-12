@@ -4,7 +4,6 @@
     "AUTOMATION2": 0.65
   },
   "aid_onset_ms": 0,
-  "aid_transparency": "none",
   "aoi_min_separation_px": 1.0,
   "aoi_names": [
     "AID",

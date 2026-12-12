@@ -114,7 +114,6 @@ class DesignTests(unittest.TestCase):
         for name in task.MAIN_BLOCK_NAMES:
             self.assertTrue(blocks[name]["FIXED_DELTA_ON"], name)
             self.assertTrue(blocks[name]["TRIAL_FEEDBACK_ON"], name)
-            self.assertEqual(blocks[name]["AID_TRANSPARENCY"], "none")
         self.assertEqual(blocks["AUTOMATION1"]["AID_ACCURACY"], .95)
         self.assertEqual(blocks["AUTOMATION2"]["AID_ACCURACY"], .65)
         self.assertEqual(task.TRIAL_DEADLINE_MS, 10000)
@@ -125,8 +124,7 @@ class DesignTests(unittest.TestCase):
         # What the aid shows, how reliable it is, who is responsible: as in the ATC task.
         # No slide about what the aid explains, which belongs to the transparency study.
         for name, reliability in (("AUTOMATION1", "highly reliable"), ("AUTOMATION2", "reasonably reliable")):
-            cfg = next(task.copy_block_config(b) for b in task.BLOCKS if b["name"] == name)
-            slides = task.get_block_instruction_payload(name, block_cfg=cfg)["slides"]
+            slides = task.get_block_instruction_payload(name)["slides"]
             self.assertEqual(len(slides), 3, name)
             for slide, text in zip(slides, ("automated decision aid to assist you", reliability, "is your responsibility")):
                 self.assertIn(text, slide, name)
@@ -430,8 +428,7 @@ class AOITests(unittest.TestCase):
         center = task.dish_center()
         for keys, label in (({"black": "D", "white": "J"}, "BLACK"), ({"black": "J", "white": "D"}, "WHITE")):
             ui = {"fonts": fonts, "key_names": keys, "trials_left": 188, "n_trials": 300}
-            aid = {"mode": "automation", "label": label, "visible": True, "transparency_level": "none",
-                   "evidence_black_pct": None, "evidence_white_pct": None}
+            aid = {"mode": "automation", "label": label, "visible": True}
             dots, _, _ = task.make_trial_dots(task.N_DOTS, .5, center, task.DISH_RADIUS)
             task.draw_trial_frame(screen, layer, dots, center, aid, ui, ms_left=10000)
             for name, (x, y, w, h) in raw.items():

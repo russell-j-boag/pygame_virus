@@ -64,7 +64,7 @@ DESIGN_COLUMNS <- c(
   "block_trial_idx", "global_trial",
   "trial_deadline_s", "difficulty_mode", "delta_fixed_mean", "delta_fixed_sd", "delta_stair_realised",
   "delta_stair_mean", "delta_step_down_used", "delta_step_up_used", "vblack_prop", "n_vblack", "n_vwhite",
-  "auto_on", "aid_accuracy_setting", "aid_transparency_level", "stimulus", "aid_label", "aid_correct",
+  "auto_on", "aid_accuracy_setting", "stimulus", "aid_label", "aid_correct",
   "aid_onset_ms", "aid_onset_ms_rel", "response", "correct", "feedback", "rt_s", "rt_ms"
 )
 TIMING_COLUMNS <- c(

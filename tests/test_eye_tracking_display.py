@@ -84,10 +84,8 @@ def dish_mask(w, h):
 
 def aid_payload(block, label=None):
     if block in ("AUTOMATION1", "AUTOMATION2"):
-        return {"mode": "automation", "label": label, "visible": True, "transparency_level": "none",
-                "evidence_black_pct": None, "evidence_white_pct": None}
-    return {"mode": "masked" if block == "MANUAL" else "none", "label": None, "visible": True,
-            "transparency_level": "none", "evidence_black_pct": None, "evidence_white_pct": None}
+        return {"mode": "automation", "label": label, "visible": True}
+    return {"mode": "masked" if block == "MANUAL" else "none", "label": None, "visible": True}
 
 
 def setup(w, h):
@@ -469,12 +467,9 @@ class InstructionSlideTests(unittest.TestCase):
             "The experimenter will check the camera between blocks."))
         self.assertNotIn("calibrat", (first + second).lower())
 
-    def test_no_transparency_level_slides(self):
-        callouts = {s.get("callout") for s in instructions.SLIDES}
-        titles = {s.get("title") for s in instructions.SLIDES}
-        self.assertFalse({"transparency_none", "transparency_low", "transparency_high"} & callouts)
-        self.assertNotIn("TRANSPARENCY LEVELS", titles)
-        self.assertIn("EYE TRACKING", titles)
+    def test_no_transparency_study_slides(self):
+        self.assertNotIn("transparency", repr(instructions.SLIDES).lower())
+        self.assertIn("EYE TRACKING", {s.get("title") for s in instructions.SLIDES})
 
 
 def tearDownModule():
