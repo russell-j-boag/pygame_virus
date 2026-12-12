@@ -192,6 +192,16 @@ def run_vsync_trial(timing, pid=1, block_idx=2, calibration=CAL, state=None, inf
 class VsyncTrialLoopTests(unittest.TestCase):
     """The real trial loop with a fake display whose flips block until the next 60 Hz vblank."""
 
+    def test_fake_flip_always_waits_for_the_next_blank(self):
+        # Two flips with no time in between (a 0 ms response): one frame apart at every blank,
+        # although rounding puts some blanks just below a whole number of frames.
+        timing = VsyncFakeTiming(refresh_hz=60)
+        timing.flip()
+        for _ in range(20000):
+            before = timing.t
+            timing.flip()
+            self.assertAlmostEqual(timing.t - before, timing.period, places=6)
+
     def test_onset_is_the_first_vblank_and_rt_uses_native_timestamps(self):
         timing = VsyncFakeTiming(refresh_hz=60, draw_s=.004)
         timing.respond_at(.4567895, "D")

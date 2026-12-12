@@ -178,7 +178,8 @@ class FakeTiming:
 class TaskIntegrationTests(unittest.TestCase):
     def run_trial(self, timing, pid=1, block_idx=2, trial_number=1, cfg_changes=None, pygame_events=None,
                   deadline_ms=10000, aid_onset_ms=0, preparation_s=0):
-        cfg = task.build_blocks_for_participant(pid, task.BLOCKS)[block_idx-1]
+        cfg = next(b for b in task.build_blocks_for_participant(pid, task.BLOCKS)
+                   if b["SESSION_IDX"] == block_idx and b["PART"] == 1)
         cfg.update(participant_id=pid, block_idx=block_idx)
         cfg.update(cfg_changes or {})
         state = dict(difficulty_mode="staircase" if block_idx == 1 else "fixed_delta",
@@ -265,12 +266,14 @@ class TaskIntegrationTests(unittest.TestCase):
 
     def test_design_and_complete_twelve_participant_cycle(self):
         self.assertEqual(task.TRIAL_DEADLINE_MS, 10000)
-        self.assertEqual([(b["name"], b["N_TRIALS"]) for b in task.BLOCKS],
-                         [("CALIBRATION", 300), ("MANUAL", 200), ("AUTOMATION1", 200), ("AUTOMATION2", 200)])
+        # N_TRIALS per part; the conditions run as two 200-trial parts (400 trials each)
+        self.assertEqual([(b["name"], b["N_TRIALS"], task.copy_block_config(b)["N_PARTS"]) for b in task.BLOCKS],
+                         [("CALIBRATION", 300, 1), ("MANUAL", 200, 2), ("AUTOMATION1", 200, 2),
+                          ("AUTOMATION2", 200, 2)])
         self.assertEqual(task.BLOCKS[0]["TARGET_ACC"], .80)
         assignments = []
         for pid in range(1, 25):
-            order = tuple(b["name"] for b in task.build_blocks_for_participant(pid, task.BLOCKS))
+            order = tuple(dict.fromkeys(b["name"] for b in task.build_blocks_for_participant(pid, task.BLOCKS)))
             self.assertEqual(order[0], "CALIBRATION")
             mapping = task.key_mapping_for_participant(pid)
             self.assertEqual(mapping["flip"], ((pid-1)//6) % 2 == 1)

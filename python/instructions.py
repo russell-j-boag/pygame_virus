@@ -112,9 +112,10 @@ SLIDES = [
         "kind": "text",
         "title": "EYE TRACKING",
         "body": (
-            "We will record where you look on the screen with an eye tracker, a small camera below the display.\n\n"
-            "Please rest your chin on the chin rest and your forehead against the bar, and keep your head as still "
-            "as you can while the trials are running.\n\n"
+            "From the second block onwards, we will record where you look on the screen with an eye tracker, "
+            "a small camera below the display.\n\n"
+            "In those blocks, please rest your chin on the chin rest and your forehead against the bar, and keep "
+            "your head as still as you can while the trials are running.\n\n"
             "You can blink as usual. If you need to move or take a break, wait until the message "
             "'Press any key to continue' is showing."
         ),
@@ -123,9 +124,10 @@ SLIDES = [
         "kind": "text",
         "title": "EYE TRACKING",
         "body": (
-            "Before the first block, and sometimes between blocks, you will see a series of dots. Look at the "
-            "centre of each dot until it moves.\n\n"
-            "Before every block you will also see a single dot. Look at it until it disappears.\n\n"
+            "After the first block, you will move to the chin rest and see a series of dots. You may see them "
+            "again between blocks. Look at the centre of each dot until it moves.\n\n"
+            "A single dot will also appear at the start of every block from then on, and after the break in the "
+            "middle of each block. Look at it until it disappears.\n\n"
             "The experimenter will check the camera between blocks."
         ),
     },
@@ -769,7 +771,7 @@ def draw_example_task_slide(
         
     elif callout == "progress":
         prog_title = "Progress bar"
-        prog_body = "The progress bar indicates how far through the current block you are"
+        prog_body = "The progress bar indicates how far through the current part of the block you are"
         pw, ph = measure_callout_box(prog_title, prog_body, callout_title_font, callout_body_font)
         rect_prog = pygame.Rect(WIDTH - S(80) - pw, S(95), pw, ph)
         draw_callout_box(

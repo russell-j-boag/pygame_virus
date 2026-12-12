@@ -14,10 +14,13 @@ One interface, four backends, selected with ``--eyetracker`` (R: ``eyetracker``)
   simulated  pure Python, no pylink: a simulated tracker clock
              (GetSecs*1000 + offset + slow drift), every message logged with its
              tracker timestamp, synthetic gaze (fixations, saccades, blinks, pupil
-             area) written as an EyeLink-style ASC file per block, plus the true
+             area) written as an EyeLink-style ASC file per recorded part, plus the true
              per-trial gaze measures for testing analysis/gaze_measures.py.
              Used for Mac pilots and tests/simulate_sessions.py.
   none       no tracker (rows say et_mode=none).
+
+The task records every part of the three conditions, one EDF per part; its
+CALIBRATION trials run on a NullTracker (the "none" backend) in every mode.
 
 pylink is imported lazily, only by the eyelink/dummy backends.
 
@@ -68,9 +71,9 @@ ET_TRIAL_FIELDS = (
     "et_msg_max_send_ms", "et_n_msgs_in_window",
 )
 
-# One row per block in results_<participant>_<ts>[_PILOT]_EYETRACKING.csv.
+# One row per eye-tracked part (one EDF each) in results_<participant>_<ts>[_PILOT]_EYETRACKING.csv.
 ET_BLOCK_FIELDS = (
-    "participant_id", "run_timestamp", "pilot", "block", "block_idx", "et_mode",
+    "participant_id", "run_timestamp", "pilot", "block", "block_idx", "part", "et_mode",
     "edf_host_name", "edf_local_path", "edf_transfer_status", "edf_bytes",
     "calibration_done", "calibration_result", "validation_avg_err_deg", "validation_max_err_deg",
     "validation_eye", "validation_meets_recommendation", "validation_message",
@@ -107,10 +110,11 @@ def _base36(n: int, width: int) -> str:
 
 
 def edf_host_name(block_order: int, run_ts: str) -> str:
-    """8-character Host PC EDF name, unique per launch (second) and block.
+    """8-character Host PC EDF name, unique per launch (second) and recorded part.
 
-    Letter for the block position (A = 1st block, B = 2nd, ...) followed by the
-    launch time (run_ts, %Y%m%d_%H%M%S) in seconds since 2026-01-01 as 7 base-36
+    Letter for the n-th EDF of the launch (A = 1st, B = 2nd, ...; the task passes
+    its count of EDFs opened, one per eye-tracked part) followed by the launch
+    time (run_ts, %Y%m%d_%H%M%S) in seconds since 2026-01-01 as 7 base-36
     characters, so reruns never overwrite an earlier file on the Host PC.
     """
     stamp = datetime.strptime(str(run_ts), "%Y%m%d_%H%M%S").replace(tzinfo=timezone.utc)
@@ -341,9 +345,20 @@ class BaseTracker:
 
 
 class NullTracker(BaseTracker):
-    """--eyetracker none."""
+    """--eyetracker none, and the trials of the CALIBRATION block (never eye-tracked).
+
+    Nothing is sent, so the window message columns stay blank, like every other
+    tracker column (not 0 or "1 message"), as in the ATC task.
+    """
 
     mode = "none"
+
+    def message(self, text: str, offset_s: Optional[float] = None) -> float:
+        return 0.0
+
+    def end_response_window(self) -> Dict[str, Any]:
+        super().end_response_window()
+        return {"et_msg_max_send_ms": "", "et_n_msgs_in_window": ""}
 
 
 # ---------------------------------------------------------------- simulated
@@ -354,7 +369,7 @@ SIM_STIM_AOIS = ("STIM",)
 
 
 class SimulatedTracker(BaseTracker):
-    """Pure-Python tracker: simulated clock, message log, synthetic ASC per block.
+    """Pure-Python tracker: simulated clock, message log, synthetic ASC per recorded part.
 
     Synthetic gaze per trial: a fixation on the fixation cross (geometry
     ``fixation_xy``, default the screen centre), then fixations drawn among the
@@ -671,6 +686,7 @@ class SimulatedTracker(BaseTracker):
                "first_fix_latency_aid_ms": None,
                **{f"dwell_{n.lower()}_ms": 0 for n in aoi_names},
                "dwell_resp_chosen_ms": None, "dwell_resp_other_ms": None,
+               "dwell_resp_black_ms": None, "dwell_resp_white_ms": None,
                "n_transitions_aid_stim": 0, "n_blinks": 0,
                "pupil_baseline": None, "pupil_mean": None}
         if onset is None or end is None:
@@ -695,6 +711,11 @@ class SimulatedTracker(BaseTracker):
             other = "J" if key == "D" else "D"
             out["dwell_resp_chosen_ms"] = out[f"dwell_resp_{key.lower()}_ms"]
             out["dwell_resp_other_ms"] = out[f"dwell_resp_{other.lower()}_ms"]
+        black = tvars.get("key_black", "NA")      # the V-BLACK label's column: D (left), or J when flipped
+        if black in ("D", "J") and "RESP_D" in aoi_names and "RESP_J" in aoi_names:
+            white = "J" if black == "D" else "D"
+            out["dwell_resp_black_ms"] = out[f"dwell_resp_{black.lower()}_ms"]
+            out["dwell_resp_white_ms"] = out[f"dwell_resp_{white.lower()}_ms"]
         base = [p for ts, p in samples if onset - 200 <= ts < onset and p is not None]
         win = [p for ts, p in samples if onset <= ts < end and p is not None]
         out["pupil_baseline"] = sum(base) / len(base) if base else None

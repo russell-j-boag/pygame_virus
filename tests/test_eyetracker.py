@@ -1,23 +1,29 @@
 """python/eyetracker.py (ported from the ATC eye-tracking task): helpers, timing-rule
 guard, simulated tracker (clock, messages, synthetic ASC, the virus task's elliptical
 STIM AOI) and, when SR Research's pylink is installed, pylink's dummy mode
-(pylink.EyeLink(None)) plus the pygame calibration display. pylink-only tests are
-skipped in a Python without pylink (the shared r-pygame env has none until
-0-setup_pygame.R installs it).
+(pylink.EyeLink(None)), a pilot session through it, and the pygame calibration
+display. pylink-only tests are skipped in a Python without pylink
+(0-setup_pygame.R installs it into the r-pygame env).
 """
 
+import contextlib
+import csv
 import importlib.util
+import io
 import os
 from pathlib import Path
 import sys
 import tempfile
+import types
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "python"))
+for folder in ("tests", "python"):
+    sys.path.insert(0, str(ROOT / folder))
 import pygame
 import eyetracker as et
 
@@ -96,7 +102,7 @@ class HelperTests(unittest.TestCase):
         with self.assertRaises(et.EyeTrackerError):
             et.make_tracker("tobii")
 
-    @unittest.skipIf(HAVE_PYLINK, "pylink is installed here")
+    @patch.dict(sys.modules, {"pylink": None})      # None makes "import pylink" raise ImportError
     def test_eyelink_without_pylink_fails_loudly(self):
         tr = et.make_tracker("eyelink")
         with self.assertRaises(et.EyeTrackerError) as cm:
@@ -125,6 +131,10 @@ class TimingRuleTests(unittest.TestCase):
     def test_null_tracker_is_inert(self):
         tr = et.NullTracker()
         tr.open_session((800, 600), {})
+        tr.start_recording()
+        tr.begin_response_window(1000.0)
+        tr.message("STIM_ONSET B1P1T1", 0.0)        # CALIBRATION trials (untracked) run the same code
+        self.assertEqual(tr.end_response_window(), {"et_msg_max_send_ms": "", "et_n_msgs_in_window": ""})
         tr.message("x")
         self.assertEqual(tr.clock_pair()["et_clock_tracker_ms"], "")
         self.assertEqual(tr.close_and_transfer()["edf_transfer_status"], "no_tracker")
@@ -199,6 +209,7 @@ class SimulatedTrackerTests(unittest.TestCase):
             tr.message("!V IAREA RECTANGLE 6 860 660 980 720 RESP_J", c.now() - onset)
             tr.trial_var("block", "AUTOMATION1")
             tr.trial_var("response_key", "J")
+            tr.trial_var("key_black", "D")
             tr.trial_var("reliability", "0.95")
             tr.message("TRIAL_RESULT 1")
             tr.stop_recording()
@@ -218,10 +229,14 @@ class SimulatedTrackerTests(unittest.TestCase):
         truth = tr.truth
         self.assertEqual(set(k for k in truth[0] if k.startswith("dwell_")),
                          {"dwell_aid_ms", "dwell_stim_ms", "dwell_timer_ms", "dwell_progress_ms",
-                          "dwell_resp_d_ms", "dwell_resp_j_ms", "dwell_resp_chosen_ms", "dwell_resp_other_ms"})
+                          "dwell_resp_d_ms", "dwell_resp_j_ms", "dwell_resp_chosen_ms", "dwell_resp_other_ms",
+                          "dwell_resp_black_ms", "dwell_resp_white_ms"})
         # The response was J: the chosen label is RESP_J, the other RESP_D.
         self.assertEqual([t["dwell_resp_chosen_ms"] for t in truth], [t["dwell_resp_j_ms"] for t in truth])
         self.assertEqual([t["dwell_resp_other_ms"] for t in truth], [t["dwell_resp_d_ms"] for t in truth])
+        # key_black = D: the V-BLACK label is the left column (RESP_D), V-WHITE the right.
+        self.assertEqual([t["dwell_resp_black_ms"] for t in truth], [t["dwell_resp_d_ms"] for t in truth])
+        self.assertEqual([t["dwell_resp_white_ms"] for t in truth], [t["dwell_resp_j_ms"] for t in truth])
         self.assertGreater(sum(t["dwell_resp_d_ms"] + t["dwell_resp_j_ms"] for t in truth), 0)
         self.assertGreater(sum(t["dwell_stim_ms"] for t in truth), sum(t["dwell_aid_ms"] for t in truth))
         self.assertGreater(sum(t["n_transitions_aid_stim"] for t in truth), 0)

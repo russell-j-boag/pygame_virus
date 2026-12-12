@@ -150,8 +150,8 @@ class CounterbalanceTests(unittest.TestCase):
             self.assertEqual(a["block_order"], order)
             self.assertEqual(a["key_flip"], flip)
             self.assertEqual(task.key_mapping_for_participant(pid)["flip"], flip)
-            self.assertEqual([b["name"] for b in task.build_blocks_for_participant(pid)],
-                             ["CALIBRATION", *order])
+            session = task.build_blocks_for_participant(pid)
+            self.assertEqual(list(dict.fromkeys(b["name"] for b in session)), ["CALIBRATION", *order])
             self.assertEqual(a, task.counterbalance_allocation_for_participant(pid + 12))
         with self.assertRaises(ValueError):
             task.counterbalance_allocation_for_participant(0)
@@ -159,22 +159,89 @@ class CounterbalanceTests(unittest.TestCase):
     def test_blocks_carry_session_position_and_allocation(self):
         blocks = task.build_blocks_for_participant(9)
         a = task.counterbalance_allocation_for_participant(9)
-        self.assertEqual([b["SESSION_IDX"] for b in blocks], [1, 2, 3, 4])
+        # block_idx = the block's session position, the same for both parts of a condition
+        self.assertEqual([b["SESSION_IDX"] for b in blocks], [1, 2, 2, 3, 3, 4, 4])
+        self.assertEqual([b["PART"] for b in blocks], [1, 1, 2, 1, 2, 1, 2])
+        self.assertEqual([b["N_PARTS"] for b in blocks], [1, 2, 2, 2, 2, 2, 2])
+        self.assertEqual([b["PART_TRIAL_OFFSET"] for b in blocks], [0, 0, 200, 0, 200, 0, 200])
+        self.assertEqual([b["BLOCK_TOTAL_N_TRIALS"] for b in blocks], [300] + [400] * 6)
         for b in blocks:
             self.assertEqual(b["COUNTERBALANCE_ROW"], 9)
             self.assertEqual(b["CONDITION_ORDER_IDX"], a["condition_order_idx"])
             self.assertEqual(b["BLOCK_ORDER"], "|".join(a["block_order"]))
 
 
+class PartsDesignTests(unittest.TestCase):
+    """Each condition runs as two consecutive 200-trial parts, each with its own exact schedule."""
+
+    def test_design_constants(self):
+        self.assertEqual((task.N_PARTS, task.PART_N_TRIALS, task.MAIN_BLOCK_N_TRIALS), (2, 200, 400))
+        self.assertEqual((task.CALIBRATION_N_TRIALS, task.PILOT_CALIBRATION_N_TRIALS, task.PILOT_PART_N_TRIALS),
+                         (300, 40, 20))
+        self.assertEqual(task.EYE_TRACKED_BLOCKS, ("MANUAL", "AUTOMATION1", "AUTOMATION2"))
+        self.assertFalse(task.block_is_eye_tracked("CALIBRATION"))
+        self.assertTrue(all(task.block_is_eye_tracked(b) for b in task.MAIN_BLOCK_NAMES))
+
+    def test_parts_run_back_to_back_under_every_allocation(self):
+        for pilot in (False, True):
+            for pid in range(1, 13):                       # the 12 counterbalance rows
+                with self.subTest(pid=pid, pilot=pilot):
+                    session = task.build_blocks_for_participant(pid, pilot=pilot)
+                    order = task.counterbalance_allocation_for_participant(pid)["block_order"]
+                    self.assertEqual([(b["name"], b["PART"]) for b in session],
+                                     [("CALIBRATION", 1)] + [(name, k) for name in order for k in (1, 2)])
+
+    def test_exact_schedule_per_part(self):
+        """95%: 5 errors per sample class; 65%: 35 per class; MANUAL and every part: 100 BLACK / 100 WHITE."""
+        task.initialize_ui_metrics(_Surface(1280, 720))
+        wrong = {"AUTOMATION1": 5, "AUTOMATION2": 35}
+        for pid in (1, 4, 9):
+            plans = {}
+            for cfg in task.build_blocks_for_participant(pid):
+                if cfg["name"] == "CALIBRATION":
+                    continue
+                with self.subTest(pid=pid, block=cfg["name"], part=cfg["PART"]):
+                    plan = task.prepare_block_state(cfg, pid, (0.03, 0.004), (None, None, None))["trial_plan"]
+                    plans[(cfg["name"], cfg["PART"])] = [(t["stimulus"], t["aid_correct"]) for t in plan]
+                    self.assertEqual(len(plan), 200)
+                    self.assertEqual(sum(t["stimulus"] == "BLACK" for t in plan), 100)
+                    if cfg["name"] == "MANUAL":
+                        self.assertTrue(all(t["aid_correct"] is None for t in plan))
+                        continue
+                    n_err = wrong[cfg["name"]]
+                    for cls in ("BLACK", "WHITE"):
+                        self.assertEqual(sum(t["stimulus"] == cls and t["aid_correct"] is False for t in plan), n_err)
+            for name in task.MAIN_BLOCK_NAMES:             # each part has its own shuffled schedule
+                self.assertNotEqual(plans[(name, 1)], plans[(name, 2)])
+
+    def test_exact_pilot_schedule_per_part(self):
+        correct = {"AUTOMATION1": 19, "AUTOMATION2": 13}
+        for cfg in task.build_blocks_for_participant(5, pilot=True):
+            if cfg["name"] not in correct:
+                continue
+            plan = task.prepare_block_state(cfg, 5, (0.03, 0.004), (None, None, None))["trial_plan"]
+            self.assertEqual(len(plan), 20)
+            self.assertEqual(sum(bool(t["aid_correct"]) for t in plan), correct[cfg["name"]], cfg["name"])
+
+    def test_part_names_and_trial_ids(self):
+        cal, manual1, manual2 = (next(b for b in task.build_blocks_for_participant(1)
+                                      if (b["name"], b["PART"]) == k) for k in (("CALIBRATION", 1), ("MANUAL", 1),
+                                                                                ("MANUAL", 2)))
+        self.assertEqual([task.part_tag(b) for b in (cal, manual1, manual2)], ["", "_P1", "_P2"])
+        self.assertEqual(task.part_trialid(2, 1, 17), "B2P1T17")
+        self.assertNotEqual(task.part_trialid(2, 1, 17), task.part_trialid(2, 2, 17))
+
+
 class PilotAndSingleBlockTests(unittest.TestCase):
     def test_pilot_scaling(self):
         pilot = task.build_blocks_for_participant(1, pilot=True)
-        self.assertEqual([b["N_TRIALS"] for b in pilot], [40, 20, 20, 20])
+        self.assertEqual([b["N_TRIALS"] for b in pilot], [40, 20, 20, 20, 20, 20, 20])
+        self.assertEqual([b["BLOCK_TOTAL_N_TRIALS"] for b in pilot], [40] * 7)
         self.assertTrue(all(b["PILOT"] for b in pilot))
         self.assertEqual(pilot[0]["BURNIN_TRIALS"], 10)
         self.assertEqual(pilot[0]["CALIB_SUMMARY_LAST_N"], 20)
         full = task.build_blocks_for_participant(1)
-        self.assertEqual([b["N_TRIALS"] for b in full], [300, 200, 200, 200])
+        self.assertEqual([b["N_TRIALS"] for b in full], [300, 200, 200, 200, 200, 200, 200])
         self.assertFalse(any(b["PILOT"] for b in full))
 
     def test_cli(self):
@@ -189,19 +256,29 @@ class PilotAndSingleBlockTests(unittest.TestCase):
                                     "--view-distance-cm", "70", "--show-aois"])
         self.assertEqual((args.eyetracker, args.screen_width_cm, args.view_distance_cm, args.show_aois),
                          ("simulated", 47.6, 70.0, True))
-        for bad in (["--eyetracker", "tobii"], ["--screen-width-cm", "0"]):
+        args = task.parse_cli_args(["--block", "MANUAL", "--part", "2"])
+        self.assertEqual((args.block, args.part), ("MANUAL", 2))
+        for bad in (["--eyetracker", "tobii"], ["--screen-width-cm", "0"], ["--part", "2"],
+                    ["--block", "MANUAL", "--part", "3"], ["--block", "CALIBRATION", "--part", "2"]):
             with self.assertRaises(SystemExit):
                 task.parse_cli_args(bad)
 
     def test_single_block_keeps_session_position_and_global_trial_offset(self):
+        """--block runs every part of the block; --block --part only that one; both keep the block's session
+        position (block_idx) and the designed global_trial positions."""
         for pid in (1, 4, 11):
             session = task.build_blocks_for_participant(pid)
-            for idx, block in enumerate(session):
-                one = task.select_single_block(block["name"], pid)
-                self.assertEqual(len(one), 1)
-                self.assertEqual(one[0]["SESSION_IDX"], idx + 1)
-                self.assertEqual(task.session_trial_offset(pid, block["name"]),
-                                 sum(b["N_TRIALS"] for b in session[:idx]))
+            for k, entry in enumerate(session):
+                whole = task.select_single_block(entry["name"], pid)
+                self.assertEqual([b["PART"] for b in whole], list(range(1, entry["N_PARTS"] + 1)))
+                self.assertEqual({b["SESSION_IDX"] for b in whole}, {entry["SESSION_IDX"]})
+                one = task.select_single_block(entry["name"], pid, part=entry["PART"])
+                self.assertEqual([(b["PART"], b["SESSION_IDX"]) for b in one],
+                                 [(entry["PART"], entry["SESSION_IDX"])])
+                self.assertEqual(task.session_trial_offset(pid, entry["name"], part=entry["PART"]),
+                                 sum(b["N_TRIALS"] for b in session[:k]))
+        with self.assertRaises(ValueError):
+            task.select_single_block("MANUAL", 1, part=3)
 
     def test_calibration_lookup_never_mixes_pilot_and_real(self):
         with tempfile.TemporaryDirectory() as td:
@@ -399,8 +476,9 @@ def run_recorded_trials(pid, block_idx, n_trials, responses, tracker_seed=1):
                 offset, key = responses[t % len(responses)]
                 if key is not None:
                     timing.respond_at(offset, key)
-                ctx = {"trialid": f"B{block_idx}T{t + 1}", "block": cfg["name"], "block_idx": block_idx,
-                       "trial_idx": t + 1, "condition": task.block_condition_label(cfg["name"])}
+                ctx = {"trialid": task.part_trialid(block_idx, cfg["PART"], t + 1), "block": cfg["name"],
+                       "block_idx": block_idx, "part": cfg["PART"], "trial_idx": t + 1, "block_trial_idx": t + 1,
+                       "condition": task.block_condition_label(cfg["name"])}
                 rows.append(task.run_single_trial(None, timing, None, task.dish_center(), fonts,
                                                   task.key_mapping_for_participant(pid), cfg, state,
                                                   n_trials - t, t + 1, t + 1, "20270301_101500", timing,
@@ -492,7 +570,8 @@ class RecordedTrialTests(unittest.TestCase):
     def test_rows_carry_tracker_and_aoi_columns(self):
         for row in self.rows:
             self.assertEqual(row["et_mode"], "simulated")
-            self.assertRegex(row["et_trialid"], r"^B2T\d+$")
+            self.assertRegex(row["et_trialid"], r"^B2P1T\d+$")
+            self.assertEqual((row["part"], row["block_trial_idx"]), (1, row["trial"]))
             self.assertEqual(row["block"], "AUTOMATION1")
             for field in task.ET_TRIAL_FIELDS + task.GEOMETRY_TRIAL_FIELDS + task.AOI_TRIAL_FIELDS:
                 self.assertIn(field, row)
@@ -504,6 +583,7 @@ class RecordedTrialTests(unittest.TestCase):
         msgs = [line for _, line in self.trial_messages(row["et_trialid"])]
         tv = dict(line.split(" ", 3)[2:] for line in msgs if line.startswith("!V TRIAL_VAR"))
         self.assertEqual((tv["block"], tv["condition"], tv["reliability"]), (row["block"], "HIGH", "0.95"))
+        self.assertEqual((tv["part"], tv["block_trial"], tv["key_black"]), ("1", "1", row["key_black"]))
         self.assertEqual((tv["stimulus"], tv["aid_label"], tv["response"]), (row["stimulus"], row["aid_label"],
                                                                              row["response"]))
         self.assertEqual(float(tv["aoi_stim_x"]), row["aoi_stim_x"])
@@ -528,29 +608,35 @@ class BlockSetupTests(unittest.TestCase):
         tracker.open_session(screen.get_size(), task.et_geometry())
         state = {"calibrated": False, "rows": []}
         choices = iter(["continue", "recalibrate"])
+        parts = ((2, "MANUAL", 1), (2, "MANUAL", 2), (3, "AUTOMATION1", 1))
         with tempfile.TemporaryDirectory() as td, \
                 patch.object(task, "run_et_operator_screen", side_effect=lambda *a: next(choices)) as op:
-            for b_idx, name in ((1, "CALIBRATION"), (2, "MANUAL"), (3, "AUTOMATION1")):
+            for k, (b_idx, name, part) in enumerate(parts):
                 started = task.et_start_block(tracker, state, screen, clock, fonts, 7, "20270301_101500_PILOT",
-                                              b_idx, name, td)
-                self.assertEqual(started["calibration_done"], 1 if b_idx in (1, 3) else 0)
+                                              b_idx, name, td, part=part, n_parts=2)
+                self.assertEqual(started["calibration_done"], 1 if k in (0, 2) else 0)
                 self.assertEqual(started["drift_check_status"], "ok")
                 self.assertIn(f"{task.dish_center()[0]},{task.dish_center()[1]}", started["drift_check_message"])
-                task.et_end_block(tracker, state, 7, "20270301_101500_PILOT", True, b_idx, name, started, td)
+                task.et_end_block(tracker, state, 7, "20270301_101500_PILOT", True, b_idx, name, started, td,
+                                  part=part)
             self.assertEqual(op.call_count, 2)
             path = task.eyetracking_csv_path(td, 7, "20270301_101500_PILOT")
             with open(path, newline="") as fh:
                 rows = list(csv.DictReader(fh))
-            self.assertEqual([r["block"] for r in rows], ["CALIBRATION", "MANUAL", "AUTOMATION1"])
+            self.assertEqual([(r["block"], r["block_idx"], r["part"]) for r in rows],
+                             [("MANUAL", "2", "1"), ("MANUAL", "2", "2"), ("AUTOMATION1", "3", "1")])
             self.assertEqual(list(rows[0]), list(et.ET_BLOCK_FIELDS))
             self.assertEqual({r["pilot"] for r in rows}, {"1"})
             self.assertEqual([r["edf_host_name"][0] for r in rows], ["A", "B", "C"])
             self.assertTrue(all(r["edf_transfer_status"] == "simulated_asc" for r in rows))
-            self.assertTrue(rows[0]["edf_local_path"].endswith("_b01_CALIBRATION.asc"))
-            self.assertTrue(os.path.exists(rows[0]["edf_local_path"]))
+            self.assertEqual([os.path.basename(r["edf_local_path"]) for r in rows],
+                             [f"results_p007_20270301_101500_PILOT_b02_MANUAL_P{k}.asc" for k in (1, 2)] +
+                             ["results_p007_20270301_101500_PILOT_b03_AUTOMATION1_P1.asc"])
+            self.assertTrue(all(os.path.exists(r["edf_local_path"]) for r in rows))
         msgs = [line for _, line in tracker.messages]
-        self.assertIn("BLOCK_START MANUAL 2", msgs)
-        self.assertIn("BLOCK_END AUTOMATION1 3", msgs)
+        self.assertIn("BLOCK_START MANUAL 2 PART 1", msgs)
+        self.assertIn("BLOCK_START MANUAL 2 PART 2", msgs)
+        self.assertIn("BLOCK_END AUTOMATION1 3 PART 1", msgs)
 
     def test_none_mode_records_no_gaze(self):
         screen, fonts = setup_display(1280, 720)
@@ -562,6 +648,99 @@ class BlockSetupTests(unittest.TestCase):
                                           "CALIBRATION", td)
             row = task.et_end_block(tracker, state, 7, "20270301_101500", False, 1, "CALIBRATION", started, td)
         self.assertEqual((row["et_mode"], row["edf_transfer_status"]), ("none", "no_tracker"))
+
+
+class SessionFlowTests(unittest.TestCase):
+    """run_session_blocks with stubbed trials and screens: the order of screens, tracker calls and trials."""
+
+    def tearDown(self):
+        reset_geometry()
+
+    def run_flow(self, parts, pilot=True, mode="simulated"):
+        screen, fonts = setup_display(1280, 720)
+        timing = VsyncFakeTiming()
+        events = []
+        tracker = (et.make_tracker("none", clock_fn=timing.now) if mode == "none" else
+                   et.SimulatedTracker(timing.now, lambda s: setattr(timing, "t", timing.t + s), write_asc=False))
+        tracker.open_session(screen.get_size(), task.et_geometry())
+        for call in ("open_block_file", "calibrate", "drift_check"):
+            original = getattr(tracker, call)
+            def wrapped(*a, _original=original, _call=call, **k):
+                events.append((_call, os.path.basename(a[1]) if _call == "open_block_file" else None))
+                return _original(*a, **k)
+            setattr(tracker, call, wrapped)
+        state = {"calibrated": False, "rows": []}
+
+        def trial(*args, tracker=None, et_context=None, **kw):
+            events.append(("trial", et_context["block"], et_context["part"], et_context["block_trial_idx"], tracker.mode,
+                           et_context["trialid"]))
+            return {"block": et_context["block"], "correct": True}
+
+        def screen_event(name):
+            return lambda *a, **k: events.append((name,))
+
+        def state_for(cfg, *a, **k):
+            return dict(difficulty_mode="staircase" if cfg["name"] == "CALIBRATION" else "fixed_delta",
+                        deltas_realised=[], delta_mean=.03, delta_step_up_setting=.04, burnin_trials=0,
+                        summary_last_n=1)
+
+        with tempfile.TemporaryDirectory() as td, ExitStack() as stack:
+            for name, value in (("run_single_trial", trial), ("prepare_block_state", state_for),
+                                ("show_block_intro", lambda screen, clock, fonts, cfg, *k: events.append(
+                                    ("intro", cfg["name"], cfg["PART"]))),
+                                ("show_break_screen", screen_event("break")),
+                                ("run_et_operator_screen", lambda *a, **k: events.append(("operator",)) or "continue"),
+                                ("show_block_complete_screen", screen_event("complete")),
+                                ("run_post_block_measures", screen_event("post_block")),
+                                ("write_delta_summary", lambda **k: (.03, .004, "")),
+                                ("write_csv_rows", lambda *a: None), ("save_combined_outputs", lambda *a: None)):
+                stack.enter_context(patch.object(task, name, value))
+            task.run_session_blocks(screen, types_clock(), None, (0, 0), fonts, task.key_mapping_for_participant(2),
+                                    timing, tracker, state, parts, 2, "20270301_101500_PILOT", pilot, td, 0,
+                                    (None, None, None))
+        return events, state
+
+    def test_calibration_untracked_then_tracked_parts_with_a_break(self):
+        parts = task.build_blocks_for_participant(2, pilot=True)
+        order = [b["name"] for b in parts if b["PART"] == 1][1:]
+        events, state = self.run_flow(parts)
+        trials = [e for e in events if e[0] == "trial"]
+        self.assertEqual(len(trials), 40 + 3 * 40)
+        self.assertEqual({e[4] for e in trials if e[1] == "CALIBRATION"}, {"none"})         # untracked staircase
+        self.assertEqual({e[4] for e in trials if e[1] != "CALIBRATION"}, {"simulated"})
+        tracker_calls = [i for i, e in enumerate(events) if e[0] in ("open_block_file", "calibrate", "drift_check")]
+        last_cal = max(i for i, e in enumerate(events) if e[0] == "trial" and e[1] == "CALIBRATION")
+        self.assertGreater(min(tracker_calls), last_cal)                        # no EDF or set-up in CALIBRATION
+        # condensed flow: every run of trials as one entry
+        flow, seen = [], None
+        for e in events:
+            key = e[:3] if e[0] == "trial" else e
+            if key != seen:
+                flow.append(key)
+                seen = key
+        first = f"results_p002_20270301_101500_PILOT_b02_{order[0]}_P1.edf"
+        expected = [("intro", "CALIBRATION", 1), ("trial", "CALIBRATION", 1), ("complete",), ("post_block",)]
+        for k, name in enumerate(order, start=2):
+            stem = f"results_p002_20270301_101500_PILOT_b{k:02d}_{name}"
+            expected += [("intro", name, 1), ("open_block_file", f"{stem}_P1.edf")]
+            expected += [("calibrate", None)] if name == order[0] else [("operator",)]
+            expected += [("drift_check", None), ("trial", name, 1), ("break",),
+                         ("open_block_file", f"{stem}_P2.edf"), ("operator",), ("drift_check", None),
+                         ("trial", name, 2), ("complete",), ("post_block",)]
+        self.assertEqual(flow, expected)
+        self.assertEqual(next(e for e in events if e[0] == "open_block_file"), ("open_block_file", first))
+        self.assertEqual([(r["block"], r["part"]) for r in state["rows"]], [(n, k) for n in order for k in (1, 2)])
+        main = [e for e in trials if e[1] == order[0]]
+        self.assertEqual([e[3] for e in main], list(range(1, 41)))                           # block_trial_idx 1..40
+        self.assertEqual(main[20][5], "B2P2T1")
+
+    def test_resuming_at_part_2_shows_the_block_intro_and_calibrates(self):
+        parts = task.select_single_block("AUTOMATION1", 2, pilot=True, part=2)
+        events, state = self.run_flow(parts)
+        names = [e[0] for e in events if e[0] != "trial"]
+        self.assertEqual(names, ["intro", "open_block_file", "calibrate", "drift_check", "complete", "post_block"])
+        self.assertEqual([e[3] for e in events if e[0] == "trial"], list(range(21, 41)))
+        self.assertEqual([r["part"] for r in state["rows"]], [2])
 
 
 def types_clock():

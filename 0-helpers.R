@@ -33,17 +33,46 @@ run_instructions <- function(
 }
 
 
+# Helper to validate a part number (single-block runs of a main block only)
+validate_part <- function(part, block) {
+  if (is.null(part)) {
+    return(NULL)
+  }
+
+  # The upper bound (N_PARTS in python/virus_task.py) is checked by the task.
+  stopifnot(is.numeric(part), length(part) == 1, part >= 1, part == round(part))
+
+  if (is.null(block) || toupper(trimws(block)) == "CALIBRATION") {
+    stop("`part` needs `block` set to a main block (MANUAL, AUTOMATION1 or AUTOMATION2).")
+  }
+
+  as.integer(part)
+}
+
+
 # Helper function to run virus task
 #
-# The full session (no `block`) runs CALIBRATION (300 trials, staircase; titled
-# "Manual block" for participants) then MANUAL, AUTOMATION1 (95% aid) and
-# AUTOMATION2 (65% aid), 200 trials each, in the participant's counterbalanced
-# order; the participant number is typed on the first pygame screen.
-# `block` runs one block (main blocks reuse the participant's newest
-# CALIBRATION delta summary from output/).
-# `pilot = TRUE` runs a short session (40 calibration trials, 20 per main block)
-# whose output files carry a _PILOT tag (collate_data.R skips them unless
+# The full session (no `block`) runs CALIBRATION (300 trials, staircase, not
+# eye-tracked; titled "Manual block" for participants) then MANUAL, AUTOMATION1
+# (95% aid) and AUTOMATION2 (65% aid) in the participant's counterbalanced order.
+# Each of these three runs as two consecutive 200-trial parts (400 trials) with
+# a BREAK screen between them; each part has its own EDF and drift check. The
+# participant number is typed on the first pygame screen. Part sizes (N_PARTS,
+# PART_N_TRIALS) are defined in python/virus_task.py.
+# `pilot = TRUE` runs a short session (40 calibration trials, 2 x 20 per main
+# block) whose output files carry a _PILOT tag (collate_data.R skips them unless
 # --include-pilot is given).
+#
+# Single-block runs (e.g. after a hard quit): `block = "MANUAL"` runs the whole
+# condition (both parts, with the break); `block = "MANUAL", part = 2` runs only
+# that part. Main blocks reuse the participant's newest CALIBRATION delta
+# summary from output/. Either way the block's reminder, instructions and
+# "Press any key to begin" come first, and its end-of-block screen, sliders and
+# trust questionnaire come only when the run includes the block's last part. A
+# single-block launch keeps the block's session position (block_idx, global_trial)
+# and does its own camera set-up and calibration before its first part. A hard
+# quit in part 2 keeps part 1's files: resume with `part = 2`, then run each
+# later block whole.
 # The task window is vsync-locked and verified at launch; if verification fails
 # the task stops with a [DISPLAY TIMING ERROR]. `allow_no_vsync = TRUE` is for
 # development only (rows then record display_sync = "unverified_override").
@@ -51,12 +80,13 @@ run_instructions <- function(
 # Eye tracking: `eyetracker = "eyelink"` (default; data collection) connects to
 # the EyeLink Host PC at `eyelink_ip` and stops with an [EYE TRACKER ERROR] if it
 # cannot. "simulated" runs without pylink or a tracker (Mac pilots; writes a
-# synthetic .asc per block), "dummy" uses pylink's dummy mode, "none" records no
+# synthetic .asc per part), "dummy" uses pylink's dummy mode, "none" records no
 # gaze. `screen_width_cm` (visible image width) and `view_distance_cm` (eye to
 # screen at the chin rest) set pixels per degree for the AOI padding: MEASURE
 # them in the lab; the defaults (53 / 60 cm) are placeholders.
 run_task <- function(
     block            = NULL,
+    part             = NULL,
     pilot            = FALSE,
     allow_no_vsync   = FALSE,
     eyetracker       = "eyelink",
@@ -86,6 +116,7 @@ run_task <- function(
       )
     }
   }
+  part <- validate_part(part, block)
   stopifnot(is.logical(pilot), length(pilot) == 1)
   stopifnot(is.logical(allow_no_vsync), length(allow_no_vsync) == 1)
   eyetracker <- match.arg(eyetracker, c("eyelink", "simulated", "dummy", "none"))
@@ -112,6 +143,9 @@ run_task <- function(
   # Add block argument
   if (!is.null(block)) {
     args <- c(args, "--block", block)
+  }
+  if (!is.null(part)) {
+    args <- c(args, "--part", as.character(part))
   }
 
   if (isTRUE(pilot)) {

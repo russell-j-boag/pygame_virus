@@ -31,6 +31,11 @@
     "eyelink": "ok",
     "simulated": "simulated_asc"
   },
+  "eye_tracked_blocks": [
+    "MANUAL",
+    "AUTOMATION1",
+    "AUTOMATION2"
+  ],
   "eyetracker_modes": [
     "eyelink",
     "dummy",
@@ -47,7 +52,27 @@
     "MANUAL"
   ],
   "n_dots": 3222,
+  "n_parts": {
+    "AUTOMATION1": 2,
+    "AUTOMATION2": 2,
+    "CALIBRATION": 1,
+    "MANUAL": 2
+  },
   "n_trials": {
+    "full": {
+      "AUTOMATION1": 400,
+      "AUTOMATION2": 400,
+      "CALIBRATION": 300,
+      "MANUAL": 400
+    },
+    "pilot": {
+      "AUTOMATION1": 40,
+      "AUTOMATION2": 40,
+      "CALIBRATION": 40,
+      "MANUAL": 40
+    }
+  },
+  "part_n_trials": {
     "full": {
       "AUTOMATION1": 200,
       "AUTOMATION2": 200,

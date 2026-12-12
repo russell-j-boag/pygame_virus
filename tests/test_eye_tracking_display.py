@@ -102,7 +102,7 @@ def render_frames(w, h, n_reps=2, seed=3):
     def add(name, extra=None):
         frames.setdefault(name, []).append((mean_luminance(screen), is_grey(screen), extra))
 
-    n_trials = task.MAIN_BLOCK_N_TRIALS
+    n_trials = task.PART_N_TRIALS                    # the progress bar counts within the part
     for block, labels in (("CALIBRATION", (None,)), ("MANUAL", (None,)),
                           ("AUTOMATION1", ("BLACK", "WHITE")), ("AUTOMATION2", ("BLACK", "WHITE"))):
         acc = task.AID_ACCURACY_BY_BLOCK.get(block)
@@ -289,6 +289,26 @@ class StimulusLuminanceTests(unittest.TestCase):
             widest = max(fonts["body"].size(line)[0] for line in task.ET_OPERATOR_LINES)
             self.assertLess(widest, 1.8 * task.DISH_RADIUS, (w, h))
 
+    def test_break_screen_between_the_parts(self):
+        """The BREAK screen between a condition's two parts: the agreed wording, grey on the task background, and
+        its text inside the window at every resolution."""
+        self.assertEqual(task.BREAK_TITLE, "BREAK")
+        self.assertEqual(task.BREAK_BODY, "You have finished the first half of this block. Take a short break, then "
+                                          "press any key to start the second half.")
+        for w, h in RESOLUTIONS:
+            with self.subTest(res=(w, h)):
+                screen, fonts = setup(w, h)
+                task.draw_break_state(screen, fonts["title"], fonts["body"])
+                self.assertTrue(is_grey(screen))
+                self.assertEqual(tuple(screen.get_at((2, 2)))[:3], task.BG_INSTRUCTIONS)
+                drawn = [(x, y) for y in range(0, h, 2) for x in range(0, w, 2)
+                         if tuple(screen.get_at((x, y)))[:3] != task.BG_INSTRUCTIONS]
+                xs, ys = [x for x, _ in drawn], [y for _, y in drawn]
+                self.assertGreaterEqual(min(xs), task.S(100))
+                self.assertLessEqual(max(xs), w - task.S(100))
+                self.assertGreater(min(ys), h * .2)
+                self.assertLess(max(ys), h * .8)
+
     def test_luminance_fields_are_empty_before_calibration(self):
         saved = task.LUM_REF_DISH
         try:
@@ -394,17 +414,26 @@ class InstructionSlideTests(unittest.TestCase):
                     self.assertLess(lowest, button_top - S(10))
 
     def test_eye_tracking_slides_describe_the_dots(self):
-        """Two EYE TRACKING slides, as in the ATC task: set-up first, then the calibration and drift-check dots."""
+        """Two EYE TRACKING slides, as in the ATC task (wording kept identical across the two tasks): eye
+        tracking from the second block on (the staircase block is not tracked), then the calibration dots
+        after the first block and the drift-check dot before every later block and after each mid-block break."""
         idx = [i for i, s in enumerate(instructions.SLIDES) if s.get("title") == "EYE TRACKING"]
         self.assertEqual(len(idx), 2)
         self.assertEqual(idx[1], idx[0] + 1)
         first, second = (instructions.SLIDES[i]["body"] for i in idx)
-        self.assertIn("a small camera below the display", first)
-        self.assertIn("'Press any key to continue' is showing.", first)
-        self.assertIn("Before the first block, and sometimes between blocks, you will see a series of dots. Look at "
-                      "the centre of each dot until it moves.", second)
-        self.assertIn("Before every block you will also see a single dot. Look at it until it disappears.", second)
-        self.assertIn("The experimenter will check the camera between blocks.", second)
+        self.assertEqual(first, (
+            "From the second block onwards, we will record where you look on the screen with an eye tracker, a small "
+            "camera below the display.\n\n"
+            "In those blocks, please rest your chin on the chin rest and your forehead against the bar, and keep your "
+            "head as still as you can while the trials are running.\n\n"
+            "You can blink as usual. If you need to move or take a break, wait until the message 'Press any key to "
+            "continue' is showing."))
+        self.assertEqual(second, (
+            "After the first block, you will move to the chin rest and see a series of dots. You may see them again "
+            "between blocks. Look at the centre of each dot until it moves.\n\n"
+            "A single dot will also appear at the start of every block from then on, and after the break in the "
+            "middle of each block. Look at it until it disappears.\n\n"
+            "The experimenter will check the camera between blocks."))
         self.assertNotIn("calibrat", (first + second).lower())
 
     def test_no_transparency_level_slides(self):

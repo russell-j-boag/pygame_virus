@@ -22,9 +22,10 @@ import pygame  # noqa: E402
 import response_timing as rt  # noqa: E402
 import virus_task as task  # noqa: E402
 
-def session_block(pid, block_idx, pilot=False):
-    """Block ``block_idx`` (1-based) of participant ``pid``'s designed session."""
-    cfg = task.build_blocks_for_participant(pid, pilot=pilot)[block_idx - 1]
+def session_block(pid, block_idx, pilot=False, part=1):
+    """Part ``part`` of block ``block_idx`` (1-based session position) of participant ``pid``'s designed session."""
+    cfg = next(b for b in task.build_blocks_for_participant(pid, pilot=pilot)
+               if b["SESSION_IDX"] == block_idx and b["PART"] == part)
     cfg.update(participant_id=pid, block_idx=block_idx)
     return cfg
 
@@ -103,7 +104,9 @@ class VsyncFakeTiming:
         return 0
 
     def flip(self):
-        k = math.floor((self.t - self.epoch) / self.period) + 1
+        # The next blank strictly after now. The tolerance (1e-6 frames) matters when now is itself a
+        # blank: rounding can put the quotient just below the integer, and the flip would return now.
+        k = math.floor((self.t - self.epoch) / self.period + 1e-6) + 1
         self.t = self.epoch + k * self.period
         if self.active:
             self.flips.append(self.t)

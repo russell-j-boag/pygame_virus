@@ -40,7 +40,11 @@ def counterbalance_csv() -> str:
 
 
 def design_constants() -> dict:
-    blocks = {str(b["name"]).upper(): b for b in task.BLOCKS}
+    blocks = {str(b["name"]).upper(): task.copy_block_config(b) for b in task.BLOCKS}
+    n_parts = {name: int(blocks[name]["N_PARTS"]) for name in task.SESSION_BLOCK_NAMES}
+    part_n = {"full": {name: int(blocks[name]["N_TRIALS"]) for name in task.SESSION_BLOCK_NAMES},
+              "pilot": {"CALIBRATION": task.PILOT_CALIBRATION_N_TRIALS,
+                        **{n: task.PILOT_PART_N_TRIALS for n in task.MAIN_BLOCK_NAMES}}}
     return dict(
         source="python/virus_task.py",
         cycle_n=task.COUNTERBALANCE_CYCLE_N,
@@ -48,9 +52,13 @@ def design_constants() -> dict:
         manual_block="MANUAL",
         main_blocks=list(task.MAIN_BLOCK_NAMES),
         session_blocks=list(task.SESSION_BLOCK_NAMES),
-        n_trials={"full": {name: int(blocks[name]["N_TRIALS"]) for name in task.SESSION_BLOCK_NAMES},
-                  "pilot": {"CALIBRATION": task.PILOT_CALIBRATION_N_TRIALS,
-                            **{n: task.PILOT_MAIN_BLOCK_N_TRIALS for n in task.MAIN_BLOCK_NAMES}}},
+        eye_tracked_blocks=list(task.EYE_TRACKED_BLOCKS),
+        # Each condition runs as n_parts consecutive parts of part_n_trials (CALIBRATION: one part);
+        # n_trials are the block (condition) totals.
+        n_parts=n_parts,
+        part_n_trials=part_n,
+        n_trials={size: {name: n_parts[name] * part_n[size][name] for name in task.SESSION_BLOCK_NAMES}
+                  for size in ("full", "pilot")},
         staircase={"full": {"burnin_trials": task.BURNIN_TRIALS, "summary_last_n": task.CALIB_SUMMARY_LAST_N},
                    "pilot": {"burnin_trials": task.PILOT_BURNIN_TRIALS,
                              "summary_last_n": task.PILOT_CALIB_SUMMARY_LAST_N},

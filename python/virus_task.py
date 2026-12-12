@@ -1,9 +1,10 @@
 """
 Random Dot Classification (Bartlett & McCarley–style): eye-tracking version.
 
-Session: CALIBRATION (300 trials, staircase to 80%) then MANUAL (masked aid),
-AUTOMATION1 (95% aid) and AUTOMATION2 (65% aid), 200 trials each, in the
-participant's counterbalanced order. See README.md.
+Session: CALIBRATION (300 trials, staircase to 80%; not eye-tracked) then
+MANUAL (masked aid), AUTOMATION1 (95% aid) and AUTOMATION2 (65% aid), 400
+trials each run as two consecutive 200-trial parts with a break between them,
+in the participant's counterbalanced order. See README.md.
 
 Keys:
 - D/J = classify as V-BLACK or V-WHITE, counterbalanced by participant
@@ -46,24 +47,31 @@ run_ts = datetime.fromtimestamp(run_ts).strftime("%Y%m%d_%H%M%S")
 # Experiment design
 # -----------------------------
 #
-# The original pygame_virus Manual / 95% aid / 65% aid design with 200-trial
-# blocks, as in the ATC eye-tracking task:
-#   CALIBRATION  300 trials, unaided, delta staircase targeting 80%
-#   MANUAL       200 trials, no aid (masked banner "#####")
-#   AUTOMATION1  200 trials, aid 95% correct (high reliability)
-#   AUTOMATION2  200 trials, aid 65% correct (low reliability)
-# MANUAL / AUTOMATION1 / AUTOMATION2 follow CALIBRATION in the participant's
-# counterbalanced order. Every block: exactly half V-BLACK samples, and exact
-# aid-correct counts within each sample class (build_block_schedule).
+# The original pygame_virus Manual / 95% aid / 65% aid design, as in the ATC
+# eye-tracking task:
+#   CALIBRATION  300 trials, unaided, delta staircase targeting 80% (not eye-tracked)
+#   MANUAL       400 trials, no aid (masked banner "#####")
+#   AUTOMATION1  400 trials, aid 95% correct (high reliability)
+#   AUTOMATION2  400 trials, aid 65% correct (low reliability)
+# MANUAL / AUTOMATION1 / AUTOMATION2 (the conditions) follow CALIBRATION in the
+# participant's counterbalanced order. Each condition runs as N_PARTS
+# consecutive parts of PART_N_TRIALS trials with a break between them; every
+# part has its own trial file and EDF (..._bNN_<BLOCK>_P<part>; block_idx stays
+# the block's session position) and its own exact schedule: exactly half V-BLACK
+# samples, and exact aid-correct counts within each sample class
+# (build_block_schedule), so condition totals are exact too.
 
 CALIBRATION_N_TRIALS = 300
-MAIN_BLOCK_N_TRIALS = 200
+N_PARTS = 2                     # parts per condition (one-line change for another split)
+PART_N_TRIALS = 200             # trials per part
+MAIN_BLOCK_N_TRIALS = N_PARTS * PART_N_TRIALS   # trials per condition (400)
 AID_ACCURACY_HIGH = 0.95
 AID_ACCURACY_LOW = 0.65
 
-# --pilot shortens the session for end-to-end checks (schedules stay exact).
+# --pilot shortens the session for end-to-end checks (schedules stay exact per part).
 PILOT_CALIBRATION_N_TRIALS = 40
-PILOT_MAIN_BLOCK_N_TRIALS = 20
+PILOT_PART_N_TRIALS = 20
+PILOT_MAIN_BLOCK_N_TRIALS = N_PARTS * PILOT_PART_N_TRIALS
 PILOT_BURNIN_TRIALS = 10
 PILOT_CALIB_SUMMARY_LAST_N = 20
 # Pilot launches are tagged in run_timestamp, so every output file name and row
@@ -72,6 +80,14 @@ PILOT_SUFFIX = "_PILOT"
 
 MAIN_BLOCK_NAMES = ("MANUAL", "AUTOMATION1", "AUTOMATION2")
 SESSION_BLOCK_NAMES = ("CALIBRATION",) + MAIN_BLOCK_NAMES
+# The staircase is run without the eye tracker (no EDF, no tracker set-up; its
+# rows say et_mode = none): participants do the instructions and CALIBRATION
+# without the chin rest, then move to it. The first tracker set-up (camera,
+# calibration, validation) is at the start of part 1 of the first condition.
+EYE_TRACKED_BLOCKS = MAIN_BLOCK_NAMES
+if not (N_PARTS >= 1 and PART_N_TRIALS >= 1 and len(EYE_TRACKED_BLOCKS) * N_PARTS <= 26):
+    # One Host PC EDF name letter per recorded part (eyetracker.edf_host_name): at most 26 per launch.
+    raise RuntimeError("N_PARTS and PART_N_TRIALS must be >= 1, with at most 26 recorded parts per session.")
 AID_ACCURACY_BY_BLOCK = {"MANUAL": None, "AUTOMATION1": AID_ACCURACY_HIGH, "AUTOMATION2": AID_ACCURACY_LOW}
 
 # -----------------------------
@@ -151,7 +167,8 @@ BLOCKS = [
     ),
     dict(
         name="MANUAL",
-        N_TRIALS=MAIN_BLOCK_N_TRIALS,
+        N_TRIALS=PART_N_TRIALS,   # per part
+        N_PARTS=N_PARTS,
         AUTOMATION_ON=False,      # automation off
         AID_ACCURACY=0.90,        # not used (automation off), but harmless
         STAIRCASE_ON=False,       # staircase off
@@ -163,7 +180,8 @@ BLOCKS = [
     ),
     dict(
         name="AUTOMATION1",
-        N_TRIALS=MAIN_BLOCK_N_TRIALS,
+        N_TRIALS=PART_N_TRIALS,   # per part
+        N_PARTS=N_PARTS,
         AUTOMATION_ON=True,       # automation on
         AID_ACCURACY=AID_ACCURACY_HIGH,   # high reliability block
         AID_TRANSPARENCY="none",
@@ -175,7 +193,8 @@ BLOCKS = [
     ),
     dict(
         name="AUTOMATION2",
-        N_TRIALS=MAIN_BLOCK_N_TRIALS,
+        N_TRIALS=PART_N_TRIALS,   # per part
+        N_PARTS=N_PARTS,
         AUTOMATION_ON=True,       # automation on
         AID_ACCURACY=AID_ACCURACY_LOW,    # low reliability block
         AID_TRANSPARENCY="none",
@@ -188,6 +207,7 @@ BLOCKS = [
 ]
 
 BLOCK_DEFAULTS = {
+    "N_PARTS": 1,                 # CALIBRATION runs as one part
     "SHOW_AID_MASKED": False,
     "AID_TRANSPARENCY": "none",   # this study never shows the aid's reasons (fixed at "none")
 }
@@ -268,6 +288,16 @@ BLOCK_INSTRUCTIONS = {
         ],
     },
 }
+
+
+# Between the parts of a condition (show_break_screen); then the operator's
+# eye-tracker screen and the drift check. The wording assumes N_PARTS = 2
+# ("first half", "second half"), as does the second EYE TRACKING slide in
+# instructions.py ("after the break in the middle of each block"): change both
+# if N_PARTS changes. PART_N_TRIALS needs no text change.
+BREAK_TITLE = "BREAK"
+BREAK_BODY = ("You have finished the first half of this block. "
+              "Take a short break, then press any key to start the second half.")
 
 
 def copy_block_config(block_cfg):
@@ -1193,22 +1223,41 @@ def is_hard_quit_event(event) -> bool:
     return bool(mods & (pygame.KMOD_ALT | pygame.KMOD_LALT | pygame.KMOD_RALT))
   
 def apply_pilot_settings(block_cfg):
-    """--pilot: 40 calibration trials (burn-in 10, summary over the last 20), 20 per main block."""
+    """--pilot: 40 calibration trials (burn-in 10, summary over the last 20), 20 per part of each condition."""
     cfg = dict(block_cfg)
     if cfg["name"] == "CALIBRATION":
         cfg.update(N_TRIALS=PILOT_CALIBRATION_N_TRIALS, BURNIN_TRIALS=PILOT_BURNIN_TRIALS,
                    CALIB_SUMMARY_LAST_N=PILOT_CALIB_SUMMARY_LAST_N)
     else:
-        cfg["N_TRIALS"] = PILOT_MAIN_BLOCK_N_TRIALS
+        cfg["N_TRIALS"] = PILOT_PART_N_TRIALS
     return cfg
+
+
+def block_is_eye_tracked(block_name) -> bool:
+    """True for the conditions (each part gets an EDF); False for the CALIBRATION staircase."""
+    return str(block_name).upper() in EYE_TRACKED_BLOCKS
+
+
+def part_tag(block_cfg) -> str:
+    """File-name tag of a part: "_P1", "_P2" for blocks run in parts, "" for CALIBRATION (one part)."""
+    return f"_P{int(block_cfg.get('PART', 1))}" if int(block_cfg.get("N_PARTS", 1)) > 1 else ""
+
+
+def part_trialid(block_idx, part, trial_number) -> str:
+    """Tracker trial id: B<block_idx>P<part>T<trial>, unique within the session (as in the ATC task)."""
+    return f"B{int(block_idx)}P{int(part)}T{int(trial_number)}"
 
 
 def build_blocks_for_participant(participant_id: int, blocks_template=None, pilot=False):
     """
-    The participant's designed session: CALIBRATION, then MANUAL / AUTOMATION1 /
-    AUTOMATION2 in the order of their counterbalance row
-    (counterbalance_allocation_for_participant). Each block carries its 1-based
-    position in the session (SESSION_IDX) and the allocation fields.
+    The participant's designed session, one entry per part: CALIBRATION (one
+    part), then MANUAL / AUTOMATION1 / AUTOMATION2 in the order of their
+    counterbalance row (counterbalance_allocation_for_participant), each as
+    N_PARTS consecutive parts of N_TRIALS trials. Each part carries its block's
+    1-based position in the session (SESSION_IDX, used as block_idx and in file
+    names; the same for every part of a block), PART (1-based) and N_PARTS,
+    PART_TRIAL_OFFSET (trials of the same block before it, for block_trial_idx),
+    BLOCK_TOTAL_N_TRIALS, and the allocation fields.
     """
     blocks_template = BLOCKS if blocks_template is None else blocks_template
     by_name = {b["name"]: copy_block_config(b) for b in blocks_template}
@@ -1218,14 +1267,22 @@ def build_blocks_for_participant(participant_id: int, blocks_template=None, pilo
     for idx, cfg in enumerate(session, start=1):
         if pilot:
             cfg = apply_pilot_settings(cfg)
-        cfg.update(
-            SESSION_IDX=idx,
-            PILOT=bool(pilot),
-            COUNTERBALANCE_ROW=allocation["counterbalance_row"],
-            CONDITION_ORDER_IDX=allocation["condition_order_idx"],
-            BLOCK_ORDER=allocation["block_order_str"],
-        )
-        out.append(cfg)
+        n_parts = int(cfg.get("N_PARTS", 1))
+        n_trials = int(cfg["N_TRIALS"])
+        for part in range(1, n_parts + 1):
+            part_cfg = dict(cfg)
+            part_cfg.update(
+                SESSION_IDX=idx,
+                PART=part,
+                N_PARTS=n_parts,
+                PART_TRIAL_OFFSET=(part - 1) * n_trials,
+                BLOCK_TOTAL_N_TRIALS=n_parts * n_trials,
+                PILOT=bool(pilot),
+                COUNTERBALANCE_ROW=allocation["counterbalance_row"],
+                CONDITION_ORDER_IDX=allocation["condition_order_idx"],
+                BLOCK_ORDER=allocation["block_order_str"],
+            )
+            out.append(part_cfg)
     return out
 
 def key_mapping_for_participant(participant_id: int):
@@ -2457,16 +2514,17 @@ def _round_half_random(x: float, rng) -> int:
 def build_block_schedule(n_trials: int, *, automation_on: bool, aid_acc: float = AID_ACCURACY_HIGH,
                          rng=None):
     """
-    Pre-build a shuffled, exact-count schedule for one block (as the ATC
-    eye-tracking task's build_block_schedule).
+    Pre-build a shuffled, exact-count schedule for one part of a block (as the
+    ATC eye-tracking task's build_block_schedule); each part of a condition gets
+    its own, so the condition totals are exact too.
 
     - Sample class: exactly half V-BLACK and half V-WHITE (odd n: the extra
       trial's class is random).
     - Aid correctness (aided blocks): exactly round(n * aid_acc) correct trials,
       with the aid errors split across V-BLACK / V-WHITE in proportion to class
-      size (an odd split is resolved at random). 200 trials: 95/5 (AUTOMATION1)
-      and 65/35 (AUTOMATION2) aid-correct/incorrect within EACH class; pilot 20
-      trials: 19/1 and 13/7 overall.
+      size (an odd split is resolved at random). 200-trial part: 95/5
+      (AUTOMATION1) and 65/35 (AUTOMATION2) aid-correct/incorrect within EACH
+      class; pilot 20-trial part: 19/1 and 13/7 overall.
     Returns a list of dicts with keys stimulus ("BLACK" / "WHITE") and
     aid_correct (True / False, or None in unaided blocks).
     """
@@ -2619,7 +2677,7 @@ def aoi_regions_unpadded(fonts):
         banner += [tuple(lay["label_rect"]), tuple(lay["value_rect"])]
     r = DISH_RADIUS + DISH_RING_OUTSET
     timer_w = max(fonts["body"].size(f"{v / 10.0:4.1f}s")[0] for v in range(0, 101))
-    max_n = max(CALIBRATION_N_TRIALS, MAIN_BLOCK_N_TRIALS)
+    max_n = max(CALIBRATION_N_TRIALS, PART_N_TRIALS)       # "Samples left" counts within the part
     label_w = max(fonts["small"].size(f"Samples left: {n}")[0] for n in range(1, max_n + 1))
     bar = (WIDTH - PB_PAD - PB_W, PB_PAD, PB_W, PB_H)
     label = (WIDTH - PB_PAD - PB_W, PB_PAD + PB_H + 6, label_w, fonts["small"].get_height())
@@ -2770,14 +2828,22 @@ def parse_cli_args(argv=None):
         "--block",
         type=str,
         default=None,
-        help="Run only a single block. Valid values: CALIBRATION, MANUAL, AUTOMATION1, AUTOMATION2 "
-             "(main blocks reuse the participant's newest CALIBRATION delta).",
+        help="Run only a single block: CALIBRATION, or a whole condition (MANUAL, AUTOMATION1, AUTOMATION2: "
+             f"all {N_PARTS} parts, with the break between them). Conditions reuse the participant's newest "
+             "CALIBRATION delta.",
+    )
+    parser.add_argument(
+        "--part",
+        type=int,
+        default=None,
+        help=f"With --block: run only this part (1-{N_PARTS}) of the condition, e.g. to resume after a hard "
+             "quit in part 2. CALIBRATION has one part.",
     )
     parser.add_argument(
         "--pilot",
         action="store_true",
         help=f"Short end-to-end session ({PILOT_CALIBRATION_N_TRIALS} calibration trials, "
-             f"{PILOT_MAIN_BLOCK_N_TRIALS} per main block); output files are tagged {PILOT_SUFFIX}.",
+             f"{N_PARTS} x {PILOT_PART_N_TRIALS} per condition); output files are tagged {PILOT_SUFFIX}.",
     )
     parser.add_argument(
         "--allow-no-vsync",
@@ -2807,30 +2873,50 @@ def parse_cli_args(argv=None):
         if args.block not in SESSION_BLOCK_NAMES:
             parser.error(f"--block must be one of: {', '.join(SESSION_BLOCK_NAMES)}")
 
-    return args
-  
+    if args.part is not None:
+        if args.block is None:
+            parser.error("--part needs --block (the condition whose part to run)")
+        n_parts = block_part_count(args.block)
+        if not 1 <= args.part <= n_parts:
+            parser.error(f"--part for {args.block} must be between 1 and {n_parts}")
 
-def select_single_block(block_name: str, participant_id: int, pilot=False):
+    return args
+
+
+def block_part_count(block_name) -> int:
+    """Number of parts of a block in the design (CALIBRATION 1, each condition N_PARTS)."""
+    for b in BLOCKS:
+        if b["name"] == str(block_name).upper():
+            return int(copy_block_config(b)["N_PARTS"])
+    raise ValueError(f"Unknown block '{block_name}'. Available blocks: {list(SESSION_BLOCK_NAMES)}")
+
+
+def select_single_block(block_name: str, participant_id: int, pilot=False, part=None):
     """
-    The participant's block ``block_name`` (with its session position) as a
-    one-block list. Raises a clear error for an unknown block.
+    The participant's parts of ``block_name`` (with their session positions):
+    every part of the block, or only part ``part``. Raises a clear error for an
+    unknown block or part.
     """
     matches = [b for b in build_blocks_for_participant(participant_id, pilot=pilot) if b["name"] == block_name]
 
     if not matches:
         raise ValueError(f"Unknown block '{block_name}'. Available blocks: {list(SESSION_BLOCK_NAMES)}")
+    if part is not None:
+        matches = [b for b in matches if b["PART"] == int(part)]
+        if not matches:
+            raise ValueError(f"Block '{block_name}' has no part {part} (parts 1-{block_part_count(block_name)})")
 
     return matches
 
 
-def session_trial_offset(participant_id: int, block_name, pilot=False):
-    """Number of designed session trials before ``block_name`` (for global_trial)."""
+def session_trial_offset(participant_id: int, block_name, pilot=False, part=1):
+    """Number of designed session trials before part ``part`` of ``block_name`` (for global_trial)."""
     total = 0
     for block in build_blocks_for_participant(participant_id, pilot=pilot):
-        if block["name"] == block_name:
+        if block["name"] == block_name and block["PART"] == int(part):
             return total
         total += int(block["N_TRIALS"])
-    raise ValueError(f"Unknown block {block_name}")
+    raise ValueError(f"Unknown block {block_name} part {part}")
 
 
 def set_display_info(info):
@@ -2911,12 +2997,15 @@ def load_ui_fonts():
 def choose_blocks_to_run(args, participant_id):
     pilot = bool(getattr(args, "pilot", False))
     if args.block is not None:
-        blocks_to_run = select_single_block(args.block, participant_id, pilot=pilot)
-        print("[SINGLE BLOCK MODE]", participant_id, "->", [b["name"] for b in blocks_to_run])
+        blocks_to_run = select_single_block(args.block, participant_id, pilot=pilot,
+                                            part=getattr(args, "part", None))
+        print("[SINGLE BLOCK MODE]", participant_id, "->",
+              [f"{b['name']} part {b['PART']}/{b['N_PARTS']}" for b in blocks_to_run])
         return blocks_to_run
 
     blocks_to_run = build_blocks_for_participant(participant_id, pilot=pilot)
-    print("[BLOCK ORDER]", participant_id, "->", [b["name"] for b in blocks_to_run])
+    print("[BLOCK ORDER]", participant_id, "->",
+          [f"{b['name']} part {b['PART']}/{b['N_PARTS']}" for b in blocks_to_run])
     return blocks_to_run
 
 
@@ -3043,6 +3132,41 @@ def show_block_intro(screen, clock, fonts, block_cfg, key_black_name, key_white_
     wait_for_keypress(clock, min_show_ms=250)
     # The fixation cross is shown inside each recorded trial (run_single_trial),
     # after the block's eye-tracker set-up (et_start_block).
+
+
+def draw_break_state(screen, font_title, font_body, title=BREAK_TITLE, body=BREAK_BODY):
+    """BREAK between the parts of a condition: title and body centred on the task grey,
+    laid out as the other between-block screens (run_questionnaire_intro_screen)."""
+    screen.fill(BG_INSTRUCTIONS)
+    content_width = WIDTH - S(240)
+    content_x = S(120)
+    line_spacing = S(10)
+    blank_spacing = S(24)
+    block_gap = S(30)
+    body_items = layout_rich_text_blocks(body, font_body, max_width=content_width)
+    body_height = measure_rich_block_height(body_items, font_body, line_spacing=line_spacing,
+                                            blank_spacing=blank_spacing)
+    title_height = font_title.get_height()
+    start_y = HEIGHT // 2 - (title_height + block_gap + body_height) // 2
+    title_img = font_title.render(title, True, TEXT_COLOR)
+    screen.blit(title_img, (WIDTH // 2 - title_img.get_width() // 2, start_y))
+    draw_rich_text_centered(
+        surface=screen,
+        text=body,
+        font=font_body,
+        base_color=TEXT_COLOR,
+        rect=(content_x, start_y + title_height + block_gap, content_width, body_height),
+        line_spacing=line_spacing,
+        blank_spacing=blank_spacing,
+        vert_center=False,
+    )
+
+
+def show_break_screen(screen, clock, fonts, min_show_ms=250):
+    """Between part 1 and part 2 of a condition (participant screen; any key continues)."""
+    draw_break_state(screen, fonts["title"], fonts["body"])
+    pygame.display.flip()
+    wait_for_keypress(clock, min_show_ms=min_show_ms)
 
 
 def planned_trial(block_state, trial_index):
@@ -3207,8 +3331,10 @@ def build_trial_row(participant_id, run_timestamp, keymap, block_name, block_idx
         "condition_order_idx": block_cfg.get("CONDITION_ORDER_IDX"),
         "block_order": block_cfg.get("BLOCK_ORDER"),
         "block": block_name,
-        "block_idx": block_idx,
-        "trial": trial_number,
+        "block_idx": block_idx,                       # position of the block in the session
+        "part": int(block_cfg.get("PART", 1)),         # 1..N_PARTS within the condition (CALIBRATION: 1)
+        "trial": trial_number,                        # within the part
+        "block_trial_idx": int(block_cfg.get("PART_TRIAL_OFFSET", 0)) + trial_number,   # within the block (all parts)
         "global_trial": global_trial_index,
         "trial_deadline_s": None if TRIAL_DEADLINE_MS is None else TRIAL_DEADLINE_MS / 1000.0,
         "difficulty_mode": difficulty_mode,
@@ -3452,7 +3578,9 @@ def et_trial_vars(block_cfg, et_context, trial_data, outcome, aoi_fields, keymap
     return [
         ("block", et_context.get("block", block_cfg["name"])),
         ("block_idx", et_context.get("block_idx", block_cfg.get("block_idx", ""))),
+        ("part", et_context.get("part", block_cfg.get("PART", 1))),
         ("trial", et_context.get("trial_idx", "")),
+        ("block_trial", et_context.get("block_trial_idx", "")),
         ("condition", et_context.get("condition", block_condition_label(block_cfg["name"]))),
         ("reliability", block_cfg["AID_ACCURACY"] if aided else "NA"),
         ("stimulus", trial_data["stimulus"]),
@@ -3462,6 +3590,8 @@ def et_trial_vars(block_cfg, et_context, trial_data, outcome, aoi_fields, keymap
         ("response", trial_data["response"]),
         ("response_key", {"BLACK": (keymap or {}).get("key_black_name"),
                           "WHITE": (keymap or {}).get("key_white_name")}.get(trial_data["response"]) or "NA"),
+        # key mapping: the BLACK label is the D (left) column, or J (right) when the keys are flipped
+        ("key_black", (keymap or {}).get("key_black_name") or "NA"),
         ("rt_ms", "NA" if rt_s is None else f"{rt_s * 1000.0:.3f}"),
         ("outcome", outcome),
         ("stim_lum_diff_pct", "NA" if lum is None else lum),
@@ -3489,7 +3619,8 @@ def run_single_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg,
     """
     tracker = tracker if tracker is not None else NullTracker(clock_fn=timing.now)
     et_context = dict(et_context or {})
-    trialid = str(et_context.get("trialid") or f"B{block_cfg.get('block_idx', 0)}T{trial_number}")
+    trialid = str(et_context.get("trialid") or part_trialid(block_cfg.get("block_idx", 0), block_cfg.get("PART", 1),
+                                                           trial_number))
     aoi_fields = aoi_result_fields()
 
     # ---- eye tracker: trial start (blocking calls are allowed here) ----
@@ -3778,8 +3909,9 @@ def et_geometry():
             "calibration_area_proportion": calibration_area_proportion()}
 
 
-def et_block_paths(output_dir, participant_id, run_timestamp, block_idx, block_name):
-    stem = f"results_p{participant_id:03d}_{run_timestamp}_b{block_idx:02d}_{block_name}"
+def et_block_paths(output_dir, participant_id, run_timestamp, block_idx, block_name, tag=""):
+    """results_pNNN_<ts>_bNN_<BLOCK>[_P<part>].edf: one EDF per part of a block."""
+    stem = f"results_p{participant_id:03d}_{run_timestamp}_b{block_idx:02d}_{block_name}{tag}"
     return os.path.join(output_dir, stem + ".edf")
 
 
@@ -3824,17 +3956,26 @@ def draw_et_operator_state(screen, font, lines):
 
 
 def et_start_block(tracker, et_state, screen, clock, fonts, participant_id, run_timestamp, block_idx,
-                   block_name, output_dir):
-    """Per-block EDF, (re)calibration and drift check at the dish centre, before the block's first trial."""
+                   block_name, output_dir, part=1, n_parts=1):
+    """Per-part EDF, (re)calibration and drift check at the dish centre, before the part's first trial.
+
+    The first tracked part of a launch (part 1 of the first condition in a full
+    session) runs the camera set-up, calibration and validation; every later
+    part gets the operator screen (C = recalibrate) and the drift check.
+    """
     info = {"calibration_done": 0}
     if tracker.mode == "none":
         return info
-    host = edf_host_name(block_idx, run_ts)
-    local = et_block_paths(output_dir, participant_id, run_timestamp, block_idx, block_name)
-    preamble = f"virus eye tracking participant {participant_id} block {block_name} run {run_timestamp}"
+    # Host PC name: letter = the n-th EDF of this launch (A, B, ...; unique per part) + 7 chars of the launch time.
+    et_state["n_edfs"] = int(et_state.get("n_edfs", 0)) + 1
+    host = edf_host_name(et_state["n_edfs"], run_ts)
+    local = et_block_paths(output_dir, participant_id, run_timestamp, block_idx, block_name,
+                           tag=f"_P{int(part)}" if int(n_parts) > 1 else "")
+    preamble = (f"virus eye tracking participant {participant_id} block {block_name} part {part} "
+                f"run {run_timestamp}")
     tracker.open_block_file(host, local, preamble=preamble)
     if not et_state["calibrated"]:
-        info.update(tracker.calibrate())              # launch start: camera setup + calibration + validation
+        info.update(tracker.calibrate())              # first tracked part: camera setup + calibration + validation
         et_state["calibrated"] = True
     elif run_et_operator_screen(screen, clock, fonts["body"], block_name) == "recalibrate":
         info.update(tracker.calibrate())
@@ -3845,21 +3986,21 @@ def et_start_block(tracker, et_state, screen, clock, fonts, participant_id, run_
         print(f"[EYETRACKER] validation avg {avg} deg, max {mx} deg "
               f"({'meets' if ok else 'DOES NOT meet'} the recommended avg < {RECOMMENDED_AVG_ERR_DEG} / "
               f"max < {RECOMMENDED_MAX_ERR_DEG} deg)")
-    tracker.message(f"BLOCK_START {block_name} {block_idx}")
+    tracker.message(f"BLOCK_START {block_name} {block_idx} PART {part}")
     return info
 
 
 def et_end_block(tracker, et_state, participant_id, run_timestamp, pilot, block_idx, block_name, started,
-                 output_dir):
-    """BLOCK_END, close and transfer the block's EDF, and rewrite the launch's EYETRACKING csv."""
-    tracker.message(f"BLOCK_END {block_name} {block_idx}")
+                 output_dir, part=1):
+    """BLOCK_END, close and transfer the part's EDF, and rewrite the launch's EYETRACKING csv."""
+    tracker.message(f"BLOCK_END {block_name} {block_idx} PART {part}")
     transfer = tracker.close_and_transfer()
     row = dict.fromkeys(ET_BLOCK_FIELDS, "")
     row.update(tracker.session_fields())
     row.update({k: v for k, v in started.items() if k in row})
     row.update(
         participant_id=participant_id, run_timestamp=run_timestamp, pilot=int(bool(pilot)),
-        block=block_name, block_idx=int(block_idx), edf_host_name=tracker.edf_host_name,
+        block=block_name, block_idx=int(block_idx), part=int(part), edf_host_name=tracker.edf_host_name,
         edf_local_path=transfer.get("edf_local_path", ""),
         edf_transfer_status=transfer.get("edf_transfer_status", ""),
         edf_bytes=transfer.get("edf_bytes", ""), n_trials_recorded=tracker.n_trials_recorded,
@@ -3949,13 +4090,17 @@ def run_experiment(args, timing):
     blocks_to_run = choose_blocks_to_run(args, participant_id)
     write_display_check(output_dir, participant_id, run_timestamp, display_info)
     # global_trial = position in the participant's designed session, so a
-    # single-block launch (--block) continues the session's numbering.
-    global_trial_index = session_trial_offset(participant_id, blocks_to_run[0]["name"], pilot=pilot)
+    # single-block launch (--block [--part]) continues the session's numbering.
+    global_trial_index = session_trial_offset(participant_id, blocks_to_run[0]["name"], pilot=pilot,
+                                              part=blocks_to_run[0]["PART"])
 
     # Connect (fails loudly for eyelink), send the set-up commands, calibration graphics on this window.
-    tracker.open_session(screen.get_size(), et_geometry(), screen=screen, bg_color=BG,
-                         fg_color=ELEMENT_COLOR, font=fonts["body"], backdrop=draw_brightness_disc)
-    print(f"[EYETRACKER] mode={tracker.mode} version={tracker.tracker_version!r}")
+    # Only launches with an eye-tracked part connect (a --block CALIBRATION launch never touches the tracker);
+    # the connection carries no participant set-up: that waits for the first tracked part (et_start_block).
+    if any(block_is_eye_tracked(b["name"]) for b in blocks_to_run):
+        tracker.open_session(screen.get_size(), et_geometry(), screen=screen, bg_color=BG,
+                             fg_color=ELEMENT_COLOR, font=fonts["body"], backdrop=draw_brightness_disc)
+        print(f"[EYETRACKER] mode={tracker.mode} version={tracker.tracker_version!r}")
     et_state = {"calibrated": False, "rows": []}
     try:
         perf_score = run_session_blocks(
@@ -3992,7 +4137,25 @@ def run_experiment(args, timing):
 def run_session_blocks(screen, clock, dot_layer, center, fonts, km, timing, tracker, et_state, blocks_to_run,
                        participant_id, run_timestamp, pilot, output_dir, global_trial_index,
                        previous_calibration):
-    """The launch's blocks; returns the performance score. Each block is one EDF."""
+    """
+    The launch's parts (build_blocks_for_participant entries); returns the
+    performance score.
+
+    Per condition: the block intro (task reminder, block instructions, "Press any
+    key to begin") before part 1, the BREAK screen before part 2, and the
+    end-of-block screen, sliders and trust questionnaire after the last part. A
+    launch that starts at part 2 (--part 2, resuming after a hard quit) shows
+    the block intro there instead of the BREAK screen.
+
+    Eye tracking: every part of a condition is one EDF, opened at its start
+    (et_start_block: first tracked part of the launch = camera set-up +
+    calibration + validation; later parts = operator screen; then a drift check).
+    CALIBRATION is not eye-tracked: no EDF and no tracker call; its trials use a
+    NullTracker, so the rows carry et_mode = none and blank tracker columns.
+    Every part's trial file and the launch-level exports are written at the
+    end of the part (the last part's after the post-block measures), so a hard
+    quit in part 2 keeps part 1.
+    """
     KEY_BLACK_NAME = km["key_black_name"]
     KEY_WHITE_NAME = km["key_white_name"]
     calib_delta_mean = None
@@ -4001,14 +4164,22 @@ def run_session_blocks(screen, clock, dot_layer, center, fonts, km, timing, trac
     all_postblock_slider_rows = []
     all_questionnaire_rows = []
 
-    for blk in blocks_to_run:
+    for launch_pos, blk in enumerate(blocks_to_run):
         block_cfg = copy_block_config(blk)
-        b_idx = int(block_cfg["SESSION_IDX"])     # position in the designed session
+        b_idx = int(block_cfg["SESSION_IDX"])     # position of the block in the designed session (all its parts)
+        part = int(block_cfg.get("PART", 1))
+        n_parts = int(block_cfg.get("N_PARTS", 1))
         block_cfg["block_idx"] = b_idx
         block_cfg["participant_id"] = participant_id
-        show_block_intro(screen, clock, fonts, block_cfg, KEY_BLACK_NAME, KEY_WHITE_NAME)
-        et_started = et_start_block(tracker, et_state, screen, clock, fonts, participant_id, run_timestamp,
-                                    b_idx, block_cfg["name"], output_dir)
+        tracked = block_is_eye_tracked(block_cfg["name"])
+        if part == 1 or launch_pos == 0:
+            show_block_intro(screen, clock, fonts, block_cfg, KEY_BLACK_NAME, KEY_WHITE_NAME)
+        else:
+            show_break_screen(screen, clock, fonts)
+        part_tracker = tracker if tracked else NullTracker(clock_fn=timing.now)
+        et_started = (et_start_block(tracker, et_state, screen, clock, fonts, participant_id, run_timestamp,
+                                     b_idx, block_cfg["name"], output_dir, part=part, n_parts=n_parts)
+                      if tracked else {})
         block_state = prepare_block_state(
             block_cfg,
             participant_id,
@@ -4019,13 +4190,15 @@ def run_session_blocks(screen, clock, dot_layer, center, fonts, km, timing, trac
         try:
             for t in range(block_cfg["N_TRIALS"]):
                 trial_number = t + 1
-                trials_left = block_cfg["N_TRIALS"] - t
+                trials_left = block_cfg["N_TRIALS"] - t        # progress bar / "Samples left": within the part
                 global_trial_index += 1
                 et_context = {
-                    "trialid": f"B{b_idx}T{trial_number}",
+                    "trialid": part_trialid(b_idx, part, trial_number),
                     "block": block_cfg["name"],
                     "block_idx": b_idx,
+                    "part": part,
                     "trial_idx": trial_number,
+                    "block_trial_idx": int(block_cfg.get("PART_TRIAL_OFFSET", 0)) + trial_number,
                     "condition": block_condition_label(block_cfg["name"]),
                 }
                 row = run_single_trial(
@@ -4042,7 +4215,7 @@ def run_session_blocks(screen, clock, dot_layer, center, fonts, km, timing, trac
                     global_trial_index,
                     run_timestamp,
                     timing,
-                    tracker=tracker,
+                    tracker=part_tracker,
                     et_context=et_context,
                 )
                 block_results.append(row)
@@ -4056,26 +4229,28 @@ def run_session_blocks(screen, clock, dot_layer, center, fonts, km, timing, trac
                         msg="Press any key to continue",
                     )
         except SystemExit:
-            # Hard quit mid-block: stop recording and still transfer the partial EDF.
-            try:
-                if tracker.recording:
-                    tracker.message("TRIAL_ABORTED")
-                    tracker.stop_recording()
-                et_end_block(tracker, et_state, participant_id, run_timestamp, pilot, b_idx,
-                             block_cfg["name"], et_started, output_dir)
-            except Exception as exc:  # never mask the quit
-                print(f"[EYETRACKER] could not close the block after a quit: {exc}", file=sys.stderr)
+            # Hard quit mid-part: stop recording and still transfer the partial EDF.
+            if tracked:
+                try:
+                    if tracker.recording:
+                        tracker.message("TRIAL_ABORTED")
+                        tracker.stop_recording()
+                    et_end_block(tracker, et_state, participant_id, run_timestamp, pilot, b_idx,
+                                 block_cfg["name"], et_started, output_dir, part=part)
+                except Exception as exc:  # never mask the quit
+                    print(f"[EYETRACKER] could not close the block after a quit: {exc}", file=sys.stderr)
             raise
-        et_end_block(tracker, et_state, participant_id, run_timestamp, pilot, b_idx, block_cfg["name"],
-                     et_started, output_dir)
+        if tracked:
+            et_end_block(tracker, et_state, participant_id, run_timestamp, pilot, b_idx, block_cfg["name"],
+                         et_started, output_dir, part=part)
 
         os.makedirs(output_dir, exist_ok=True)
         block_csv_path = os.path.join(
             output_dir,
-            f"results_p{participant_id:03d}_{run_timestamp}_b{b_idx:02d}_{block_cfg['name']}.csv"
+            f"results_p{participant_id:03d}_{run_timestamp}_b{b_idx:02d}_{block_cfg['name']}{part_tag(block_cfg)}.csv"
         )
         write_csv_rows(block_csv_path, block_results)
-        print(f"[{block_cfg['name']}] Results saved to: {block_csv_path}")
+        print(f"[{block_cfg['name']} part {part}/{n_parts}] Results saved to: {block_csv_path}")
 
         if block_state["difficulty_mode"] == "staircase":
             mean_delta, sd_delta, _ = write_delta_summary(
@@ -4094,20 +4269,24 @@ def run_session_blocks(screen, clock, dot_layer, center, fonts, km, timing, trac
                 calib_delta_mean = mean_delta
                 calib_delta_sd = sd_delta
 
-        show_block_complete_screen(screen, clock, fonts["body"], block_cfg["name"])
-        run_post_block_measures(
-            screen,
-            clock,
-            fonts,
-            participant_id,
-            run_timestamp,
-            block_cfg,
-            output_dir,
-            all_postblock_slider_rows,
-            all_questionnaire_rows,
-        )
-        # Refresh the launch-level exports after every block so a crash keeps
-        # complete files for all finished blocks (collate_data.R reads these).
+        if part == n_parts:
+            # End of the condition: once, after its last part.
+            show_block_complete_screen(screen, clock, fonts["body"], block_cfg["name"])
+            run_post_block_measures(
+                screen,
+                clock,
+                fonts,
+                participant_id,
+                run_timestamp,
+                block_cfg,
+                output_dir,
+                all_postblock_slider_rows,
+                all_questionnaire_rows,
+            )
+        # Refresh the launch-level exports after every part (a condition's last
+        # part only after its post-block measures), so a crash keeps complete
+        # files for every finished part: a hard quit in part 2 or in the
+        # post-block questions keeps part 1 (collate_data.R reads these).
         save_combined_outputs(
             output_dir,
             participant_id,
