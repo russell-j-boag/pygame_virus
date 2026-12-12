@@ -30,6 +30,19 @@ the normal launcher, helpers, project file, instructions and fonts. Include the
 current timing setup and validation guidance below. Use a distinct release name
 and source manifest; preserve the Semester 1 archive unchanged.
 
+## Transparency study
+
+The aid-transparency material (four instruction slides, a slide in each aid
+block, the reason/evidence lines under the aid, and the
+`aid_transparency_level` data column) belongs to the `transparency` branch. It
+entered this branch on 3 April 2026 (`b869e3a`) and was removed on 12 December
+2026. The trial screens are unchanged.
+
+None of the 48 Semester 1 2026 raw data sets (25 March to 1 May) has the
+`aid_transparency_level` column, which every version from `b869e3a` to the removal
+writes, so those sessions ran an earlier version without the transparency slides.
+The Semester 1 source archive, reconstructed from `a458ece`, does contain them.
+
 ## Response timing
 
 New trials use the native Psychtoolbox keyboard queue on macOS and Windows.
@@ -42,8 +55,7 @@ retrieved after the deadline. New timeouts have missing RT. Backend failure is
 reported explicitly; there is no frame-timing fallback.
 
 The 300-trial calibration at 80%, three 500-trial main blocks, 95%/65% advice,
-transparency options, six block orders and 12-participant key/order cycle are
-unchanged. Advanced advice retains a negative realised `aid_onset_ms_rel`,
+six block orders and 12-participant key/order cycle are unchanged. Advanced advice retains a negative realised `aid_onset_ms_rel`,
 simultaneous advice has zero, and delayed advice is timed after its first visible
 flip. If the trial ends before advice is displayed, realised aid onset is missing.
 Configured `aid_onset_ms` remains separate. RT always starts with the stimulus.
@@ -95,8 +107,8 @@ key between presses. Escape cancels the diagnostic; the experiment retains its
 Option/Alt+Q hard quit.
 
 The software tests cover onset/deadline boundaries, held keys and repeats,
-preparation delays, first-response selection, both mappings, all blocks and
-transparency settings, signed advice timing, cleanup, and actual R collation of
+preparation delays, first-response selection, both mappings, all blocks,
+signed advice timing, cleanup, and actual R collation of
 synthetic historical/new exports. They do not read or regenerate participant
 data. The macOS native preflight and a headless rendering smoke check are
 recorded in `validation/response_timing/`. Physical-keypress interactive checks

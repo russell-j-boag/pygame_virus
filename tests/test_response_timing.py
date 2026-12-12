@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager, ExitStack
 import csv
+import json
 import os
 from pathlib import Path
 import shutil
@@ -16,6 +17,7 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 import numpy as np
+import instructions
 import pygame
 import response_timing as rt
 import virus_task as task
@@ -183,7 +185,7 @@ class TaskIntegrationTests(unittest.TestCase):
         cfg.update(cfg_changes or {})
         state = dict(difficulty_mode="staircase" if block_idx == 1 else "fixed_delta",
                      fixed_delta_mean=.1, fixed_delta_sd=.01,
-                     aid_transparency=cfg["AID_TRANSPARENCY"], delta_mean=.2)
+                     delta_mean=.2)
         def prepare(*args):
             self.assertTrue(timing.active, "Acquisition must begin before stimulus preparation.")
             timing.t += preparation_s
@@ -232,32 +234,40 @@ class TaskIntegrationTests(unittest.TestCase):
                 self.assertAlmostEqual(row["rt_s"], .150123456, places=11)
                 self.assertGreaterEqual(row["response_readout_delay_s"], 0)
 
-    def test_both_mappings_all_blocks_and_transparency(self):
+    def test_both_mappings_all_blocks(self):
         for pid in (1, 7):
             for block_idx in range(1, 5):
-                for transparency in ("none", "low", "high"):
-                    with self.subTest(pid=pid, block=block_idx, transparency=transparency):
-                        key = task.key_mapping_for_participant(pid)["key_black_name"]
-                        timing = FakeTiming([event(key, 1000.1)])
-                        row, state = self.run_trial(timing, pid, block_idx,
-                                                    cfg_changes={"AID_TRANSPARENCY": transparency})
-                        self.assertTrue(row["correct"])
-                        self.assertEqual(row["keymap_flip"], pid == 7)
-                        self.assertEqual(row["rt_ms"], 1000 * row["rt_s"])
-                        if block_idx >= 3:
-                            self.assertEqual(row["auto_on"], 1)
-                            self.assertEqual(row["aid_accuracy_setting"], .95 if block_idx == 3 else .65)
-                            self.assertEqual(row["aid_transparency_level"], transparency)
-                            self.assertEqual(timing.frames[0][0]["transparency_level"], transparency)
-                            self.assertTrue(timing.frames[0][0]["visible"])
-                            self.assertEqual(row["aid_onset_ms_rel"], 0)
-                        else:
-                            self.assertEqual(row["auto_on"], 0)
-                            self.assertIsNone(row["aid_onset_ms_rel"])
-                            self.assertEqual(timing.frames[0][0]["mode"], "masked" if block_idx == 2 else "none")
-                        if block_idx == 1:
-                            self.assertLess(state["delta_mean"], .2)
-                        self.assertTrue(timing.closed)
+                with self.subTest(pid=pid, block=block_idx):
+                    key = task.key_mapping_for_participant(pid)["key_black_name"]
+                    timing = FakeTiming([event(key, 1000.1)])
+                    row, state = self.run_trial(timing, pid, block_idx)
+                    self.assertTrue(row["correct"])
+                    self.assertEqual(row["keymap_flip"], pid == 7)
+                    self.assertEqual(row["rt_ms"], 1000 * row["rt_s"])
+                    if block_idx >= 3:
+                        self.assertEqual(row["auto_on"], 1)
+                        self.assertEqual(row["aid_accuracy_setting"], .95 if block_idx == 3 else .65)
+                        self.assertTrue(timing.frames[0][0]["visible"])
+                        self.assertEqual(row["aid_onset_ms_rel"], 0)
+                    else:
+                        self.assertEqual(row["auto_on"], 0)
+                        self.assertIsNone(row["aid_onset_ms_rel"])
+                        self.assertEqual(timing.frames[0][0]["mode"], "masked" if block_idx == 2 else "none")
+                    if block_idx == 1:
+                        self.assertLess(state["delta_mean"], .2)
+                    self.assertTrue(timing.closed)
+
+    def test_no_transparency_study_content(self):
+        """The transparency study's slides, aid displays and data column live on the `transparency` branch."""
+        for name, reliability in (("AUTOMATION1", "highly reliable"), ("AUTOMATION2", "reasonably reliable")):
+            slides = task.get_block_instruction_payload(name)["slides"]
+            self.assertEqual(len(slides), 3, name)
+            for slide, text in zip(slides, ("automated decision aid to assist you", reliability, "is your responsibility")):
+                self.assertIn(text, slide, name)
+        self.assertEqual(len(instructions.SLIDES), 14)
+        self.assertNotIn("transparency", json.dumps(instructions.SLIDES).lower())
+        row, _ = self.run_trial(FakeTiming([event("J", 1000.1)]), pid=7, block_idx=3)
+        self.assertNotIn("aid_transparency_level", row)
 
     def test_design_and_complete_twelve_participant_cycle(self):
         self.assertEqual(task.TRIAL_DEADLINE_MS, 10000)
@@ -379,7 +389,7 @@ class TaskIntegrationTests(unittest.TestCase):
         timing = FakeTiming()
         screen = types.SimpleNamespace(fill=lambda *a: None)
         ui = {"fonts": {"small": None, "aid_label": None, "aid": None}, "trials_left": 10, "n_trials": 10}
-        aid = dict(label="BLACK", transparency_level="none", evidence_black_pct=60, evidence_white_pct=40)
+        aid = dict(label="BLACK")
         with ExitStack() as stack:
             for name in ("draw_progress_bar", "draw_samples_left_label", "draw_aid_recommendation_top_center"):
                 stack.enter_context(patch.object(task, name))
@@ -397,15 +407,15 @@ class TaskIntegrationTests(unittest.TestCase):
             old.pop(field)
         old["rt_s"] = -.012345678901234  # Historical values must never be repaired.
         old["rt_ms"] = 1000 * old["rt_s"]
+        old["aid_transparency_level"] = "none"  # Column written 3 April to 12 December 2026.
         old_zero = dict(old, trial=2, rt_s=0, rt_ms=0)
         old_timeout = dict(old, trial=3, response="TIMEOUT", rt_s=10.02, rt_ms=10020)
         new_rows = []
         for index, timestamp in enumerate((1000.157123456789, 1000.157623456789), 1):
             row, _ = self.run_trial(FakeTiming([event("J", timestamp)]), pid=7, block_idx=3,
-                                    trial_number=index, cfg_changes={"AID_TRANSPARENCY": "high"})
+                                    trial_number=index)
             new_rows.append(row)
-        timeout, _ = self.run_trial(FakeTiming(stall=.05), pid=7, block_idx=3, trial_number=3,
-                                    cfg_changes={"AID_TRANSPARENCY": "high"})
+        timeout, _ = self.run_trial(FakeTiming(stall=.05), pid=7, block_idx=3, trial_number=3)
         new_rows.append(timeout)
         with tempfile.TemporaryDirectory() as td:
             source = Path(td) / "source"
@@ -464,7 +474,8 @@ class TaskIntegrationTests(unittest.TestCase):
                 if filename == "data_virus_all.csv":
                     self.assertTrue(all(r["run_timestamp"] == "20260101_120000" for r in combined))
                     self.assertEqual(corrected[0]["keymap_flip"].lower(), "true")
-                    self.assertEqual(corrected[0]["aid_transparency_level"], "high")
+                    self.assertEqual({r["aid_transparency_level"] for r in historical}, {"none"})
+                    self.assertTrue(all(r["aid_transparency_level"] in ("", "NA") for r in corrected))
                     self.assertEqual(float(corrected[0]["aid_onset_ms_rel"]), 0)
                     self.assertEqual(float(corrected[0]["rt_ms"]), new_rows[0]["rt_ms"])
             for filename in ("data_virus_postblock_all.csv", "data_virus_sliders_all.csv"):
