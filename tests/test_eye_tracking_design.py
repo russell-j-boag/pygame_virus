@@ -121,6 +121,17 @@ class DesignTests(unittest.TestCase):
         self.assertEqual(task.CALIB_SUMMARY_LAST_N, 150)
         self.assertEqual(task.BURNIN_TRIALS, 50)
 
+    def test_aid_blocks_have_the_three_atc_instruction_slides(self):
+        # What the aid shows, how reliable it is, who is responsible: as in the ATC task.
+        # No slide about what the aid explains, which belongs to the transparency study.
+        for name, reliability in (("AUTOMATION1", "highly reliable"), ("AUTOMATION2", "reasonably reliable")):
+            cfg = next(task.copy_block_config(b) for b in task.BLOCKS if b["name"] == name)
+            slides = task.get_block_instruction_payload(name, block_cfg=cfg)["slides"]
+            self.assertEqual(len(slides), 3, name)
+            for slide, text in zip(slides, ("automated decision aid to assist you", reliability, "is your responsibility")):
+                self.assertIn(text, slide, name)
+            self.assertNotIn("explanation", " ".join(slides).lower(), name)
+
     def test_participant_titles_never_say_calibration(self):
         # Participants see the calibration block as a "MANUAL BLOCK".
         self.assertEqual(task.block_title("CALIBRATION"), "MANUAL BLOCK")

@@ -50,7 +50,8 @@ of effort, and every trial records how bright its sample actually was.
   (3600 × (246/260)² = 3222.6, rounded to the nearest even number, 3222, so a
   50/50 sample exists and the hardest sample, `DELTA_MIN` = 1/3222, differs by
   two dots).
-- The original 10 s response deadline and block instructions; the aid shows
+- The original 10 s response deadline and block instructions (without the
+  transparency study's slide, so they match the ATC task); the aid shows
   its label only (transparency fixed at "none"), at sample onset.
 - Post-block sliders after every block (own accuracy; also the aid's accuracy
   after aided blocks) and the trust questionnaire after each aided block; for a

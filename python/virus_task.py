@@ -306,31 +306,6 @@ def copy_block_config(block_cfg):
     return cfg
 
 
-def transparency_instruction_slide(transparency_level: str) -> str:
-    if transparency_level == "none":
-        return (
-            "In this block, the automated decision aid will display only its recommendation. "
-            "No additional explanation will be shown."
-        )
-
-    if transparency_level == "low":
-        return (
-            "In this block, the automated decision aid will display its recommendation and a brief reason. "
-            "The reason line will state which category the available evidence favors."
-        )
-
-    if transparency_level == "high":
-        return (
-            "In this block, the automated decision aid will display its recommendation, a brief reason, "
-            "a summary of the estimated BLACK and WHITE evidence, and the decision rule used to make the recommendation."
-        )
-
-    raise ValueError(
-        f"Unsupported transparency level '{transparency_level}'. "
-        f"Valid values: {sorted(AID_TRANSPARENCY_LEVELS)}"
-    )
-
-
 # -----------------------------
 # Config
 # -----------------------------
@@ -2210,16 +2185,7 @@ def get_block_instruction_payload(block_name: str, block_cfg=None) -> dict:
     """
     if block_name in BLOCK_INSTRUCTIONS:
         payload = dict(BLOCK_INSTRUCTIONS[block_name])
-        slides = list(payload.get("slides", [payload.get("body", "")]))
-
-        if block_name.startswith("AUTOMATION"):
-            transparency_level = "none"
-            if block_cfg is not None:
-                transparency_level = block_cfg.get("AID_TRANSPARENCY", "none")
-            slides = slides[:1] + [transparency_instruction_slide(transparency_level)] + slides[1:]
-
-        payload["slides"] = slides
-
+        payload["slides"] = list(payload.get("slides", [payload.get("body", "")]))
         return payload
 
     return {"title": f"{block_name} BLOCK", "slides": ["Instructions"]}
