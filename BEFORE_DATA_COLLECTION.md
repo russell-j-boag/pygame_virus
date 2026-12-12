@@ -89,7 +89,9 @@ screen until the experimenter comes:
 
 Only Enter (main or keypad) continues; response keys and Space do nothing. Seat the
 participant at the chin rest, then press Enter. The screen appears once per launch, so also
-when a condition or part is rerun on its own.
+when a condition or part is rerun on its own. Option/Alt+Q quits there without leaving an EDF
+on the Host PC, and the staircase results are already saved: resume by running each condition
+with `run_task(block = X)`, in the participant's order.
 
 **To do:** agree how participants let the experimenter know (for example a raised hand or a
 call button), since they read the condition's instructions alone.

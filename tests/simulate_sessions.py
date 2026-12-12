@@ -316,11 +316,12 @@ class SessionSimulator:
         self.gt.append(g)
 
     # ---- launches --------------------------------------------------------------------------
-    def run_launch(self, argv, run_ts, launch, abort=None, eyetracker="simulated", tracker=None):
+    def run_launch(self, argv, run_ts, launch, abort=None, eyetracker="simulated", tracker=None,
+                   quit_at_experimenter_screen=False):
         """abort = (position among the session's parts, trial): hard-quit before that trial's onset.
 
         ``tracker`` replaces the simulated tracker (with its mode in ``eyetracker``), e.g. pylink's dummy mode
-        (tests/test_eyetracker.py).
+        (tests/test_eyetracker.py). ``quit_at_experimenter_screen``: Alt+Q there instead of the experimenter's Enter.
         """
         self.launch = launch
         if abort is not None:
@@ -352,9 +353,14 @@ class SessionSimulator:
             # The real screen: an Enter queued before it shows is dropped, the participant's D, J and Space are
             # ignored, and the experimenter's Enter continues.
             note_screen("experimenter")
-            keys = list(EXPERIMENTER_SCREEN_KEYS)
-            with patch.object(pygame.event, "get", side_effect=lambda *a, **k: [
-                    pygame.event.Event(pygame.KEYDOWN, key=keys.pop(0), mod=0, unicode="")]):
+            keys = [(key, 0) for key in EXPERIMENTER_SCREEN_KEYS]
+            if quit_at_experimenter_screen:
+                keys[-1] = (pygame.K_q, pygame.KMOD_LALT)
+
+            def get(*a, **k):
+                key, mod = keys.pop(0)
+                return [pygame.event.Event(pygame.KEYDOWN, key=key, mod=mod, unicode="")]
+            with patch.object(pygame.event, "get", side_effect=get):
                 real_experimenter_screen(*a)
             if keys:
                 raise RuntimeError(f"The experimenter screen closed with {len(keys)} key(s) still to come")
@@ -698,7 +704,8 @@ def check_placement(sim):
 def check_tracker_setup(sim):
     """CALIBRATION is not eye-tracked and every condition part is: no tracker call between the first and the
     last CALIBRATION trial; the launch's first calibration opens the first tracked part (part 1 of the first
-    condition in a full session), right after the launch's one "wait for the experimenter" screen; one EDF per
+    condition in a full session), after the launch's one "wait for the experimenter" screen, which comes before
+    that part's EDF is opened (wait, open EDF, calibrate, drift check); one EDF per
     tracked part, with unique Host PC names; and the BREAK screen once between the two parts of each condition
     run within one launch."""
     bad, stats = [], {}
@@ -728,9 +735,12 @@ def check_tracker_setup(sim):
         if len(waits) != (1 if first_tracked is not None else 0):
             bad.append(f"{launch}: {len(waits)} experimenter screens for {len(tracked_parts)} tracked parts")
         elif waits:
-            after = [c[0] for c in calls if c[1] >= waits[0]]
-            if after[:1] != ["calibrate"] or (cal and waits[0] < cal[-1]["feedback_onset_s"]):
-                bad.append(f"{launch}: experimenter screen not right before the first camera set-up ({after[:2]})")
+            before = [c[0] for c in calls if c[1] < waits[0] and c[0] != "open_session"]
+            if before or names[:3] != ["open_block_file", "calibrate", "drift_check"]:
+                bad.append(f"{launch}: not wait screen, open EDF, calibrate, drift check "
+                           f"(before the screen {before[:3]}, after it {names[:3]})")
+            if cal and waits[0] < cal[-1]["feedback_onset_s"]:
+                bad.append(f"{launch}: experimenter screen before the end of CALIBRATION")
         n_open = names.count("open_block_file")
         if n_open != len(tracked_parts):
             bad.append(f"{launch}: {n_open} EDFs opened for {len(tracked_parts)} tracked parts")

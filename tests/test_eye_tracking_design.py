@@ -725,8 +725,10 @@ class SessionFlowTests(unittest.TestCase):
         expected = [("intro", "CALIBRATION", 1), ("trial", "CALIBRATION", 1), ("complete",), ("post_block",)]
         for k, name in enumerate(order, start=2):
             stem = f"results_p002_20270301_101500_PILOT_b{k:02d}_{name}"
-            expected += [("intro", name, 1), ("open_block_file", f"{stem}_P1.edf")]
-            expected += [("experimenter",), ("calibrate", None)] if name == order[0] else [("operator",)]
+            # the wait screen comes before the EDF is opened, so quitting there leaves no empty EDF
+            expected += [("intro", name, 1)] + ([("experimenter",)] if name == order[0] else [])
+            expected += [("open_block_file", f"{stem}_P1.edf")]
+            expected += [("calibrate", None)] if name == order[0] else [("operator",)]
             expected += [("drift_check", None), ("trial", name, 1), ("break",),
                          ("open_block_file", f"{stem}_P2.edf"), ("operator",), ("drift_check", None),
                          ("trial", name, 2), ("complete",), ("post_block",)]
@@ -741,7 +743,7 @@ class SessionFlowTests(unittest.TestCase):
         parts = task.select_single_block("AUTOMATION1", 2, pilot=True, part=2)
         events, state = self.run_flow(parts)
         names = [e[0] for e in events if e[0] != "trial"]
-        self.assertEqual(names, ["intro", "open_block_file", "experimenter", "calibrate", "drift_check", "complete",
+        self.assertEqual(names, ["intro", "experimenter", "open_block_file", "calibrate", "drift_check", "complete",
                                  "post_block"])
         self.assertEqual([e[3] for e in events if e[0] == "trial"], list(range(21, 41)))
         self.assertEqual([r["part"] for r in state["rows"]], [2])

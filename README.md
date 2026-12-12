@@ -90,8 +90,8 @@ of effort, and every trial records how bright its sample actually was.
   columns blank. The first eye-tracked part of the launch (in a full session,
   part 1 of the first condition) starts with a screen that waits for the
   experimenter (only Enter continues: response keys, Space and keys pressed
-  before it appeared are ignored; `run_et_experimenter_screen`), once per launch,
-  then camera set-up + calibration (HV9) +
+  before it appeared are ignored; `run_et_experimenter_screen`), once per launch
+  and before the part's EDF is opened, then camera set-up + calibration (HV9) +
   validation (target area widened vertically so the target rows reach the centre
   of every AOI while staying at least 1° inside the screen edge: `calibration_area_proportion` / `validation_area_proportion`
   0.88 × 0.92 at 1920×1080, 53 cm / 60 cm, logged per part); every later part

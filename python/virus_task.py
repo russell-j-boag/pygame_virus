@@ -4000,13 +4000,16 @@ def et_start_block(tracker, et_state, screen, clock, fonts, participant_id, run_
     """Per-part EDF, (re)calibration and drift check at the dish centre, before the part's first trial.
 
     The first tracked part of a launch (part 1 of the first condition in a full
-    session) waits for the experimenter (run_et_experimenter_screen), then runs
-    the camera set-up, calibration and validation; every later part gets the
-    operator screen (C = recalibrate) and the drift check.
+    session) waits for the experimenter (run_et_experimenter_screen) before its
+    EDF is opened, so a hard quit there leaves no empty EDF, then runs the camera
+    set-up, calibration and validation; every later part gets the operator
+    screen (C = recalibrate). Then the drift check.
     """
     info = {"calibration_done": 0}
     if tracker.mode == "none":
         return info
+    if not et_state["calibrated"]:
+        run_et_experimenter_screen(screen, clock, fonts["body"])
     # Host PC name: letter = the n-th EDF of this launch (A, B, ...; unique per part) + 7 chars of the launch time.
     et_state["n_edfs"] = int(et_state.get("n_edfs", 0)) + 1
     host = edf_host_name(et_state["n_edfs"], run_ts)
@@ -4016,7 +4019,6 @@ def et_start_block(tracker, et_state, screen, clock, fonts, participant_id, run_
                 f"run {run_timestamp}")
     tracker.open_block_file(host, local, preamble=preamble)
     if not et_state["calibrated"]:
-        run_et_experimenter_screen(screen, clock, fonts["body"])
         info.update(tracker.calibrate())              # first tracked part: camera setup + calibration + validation
         et_state["calibrated"] = True
     elif run_et_operator_screen(screen, clock, fonts["body"], block_name) == "recalibrate":
@@ -4190,9 +4192,9 @@ def run_session_blocks(screen, clock, dot_layer, center, fonts, km, timing, trac
     the block intro there instead of the BREAK screen.
 
     Eye tracking: every part of a condition is one EDF, opened at its start
-    (et_start_block: first tracked part of the launch = wait for the experimenter
-    + camera set-up + calibration + validation; later parts = operator screen;
-    then a drift check).
+    (et_start_block: first tracked part of the launch = wait for the experimenter,
+    open the EDF, camera set-up + calibration + validation; later parts = open the
+    EDF, operator screen; then a drift check).
     CALIBRATION is not eye-tracked: no EDF and no tracker call; its trials use a
     NullTracker, so the rows carry et_mode = none and blank tracker columns.
     Every part's trial file and the launch-level exports are written at the

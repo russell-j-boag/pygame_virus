@@ -104,10 +104,11 @@ class HelperTests(unittest.TestCase):
 
     @patch.dict(sys.modules, {"pylink": None})      # None makes "import pylink" raise ImportError
     def test_eyelink_without_pylink_fails_loudly(self):
-        tr = et.make_tracker("eyelink")
-        with self.assertRaises(et.EyeTrackerError) as cm:
-            tr.open_session((1280, 720), {})
-        self.assertIn("sr-research-pylink", str(cm.exception))
+        for mode in ("eyelink", "dummy"):
+            with self.subTest(mode=mode), self.assertRaises(et.EyeTrackerError) as cm:
+                et.make_tracker(mode).open_session((1280, 720), {})
+            self.assertIsInstance(cm.exception.__cause__, ImportError)
+            self.assertIn("sr-research-pylink", str(cm.exception))
 
 
 class TimingRuleTests(unittest.TestCase):
@@ -331,9 +332,10 @@ class PylinkDummyTests(unittest.TestCase):
         expected, trials = [], 40                                     # the whole staircase before the first EDF
         for k, (name, b_idx, part) in enumerate((b["name"], b["SESSION_IDX"], b["PART"]) for b in session.blocks[1:]):
             expected += ["screen break"] if part == 2 else []
+            expected += ["screen experimenter"] if k == 0 else []
             expected += [f"open EDF {'ABCDEF'[k]} after {trials} trials"]
-            # the simulated experimenter recalibrates at the first operator screen only (part 2 of the first condition)
-            expected += ["screen experimenter", "calibrate"] if k == 0 else ["calibrate"] if k == 1 else []
+            # k = 1: the simulated experimenter recalibrates at the launch's first operator screen only
+            expected += ["calibrate"] if k in (0, 1) else []
             expected += ["drift_check", f"BLOCK_START {name} {b_idx} PART {part}", f"trials B{b_idx}P{part}",
                          f"BLOCK_END {name} {b_idx} PART {part}", "receiveDataFile"]
             trials += 20

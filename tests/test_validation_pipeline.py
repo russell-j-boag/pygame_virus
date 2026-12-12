@@ -53,6 +53,51 @@ def write_rows(path, rows):
         w.writerows(rows)
 
 
+class QuitAtExperimenterScreenTests(unittest.TestCase):
+    def test_quit_keeps_the_staircase_and_leaves_no_edf(self):
+        """Alt+Q on the wait screen (the real run_experiment): the staircase's files and delta are complete, no EDF was
+        opened, and one --block launch per condition then completes a session that passes collation and validation."""
+        import contextlib
+        import io
+        import random
+        import pygame
+        import simulate_sessions as sim
+        pygame.init()
+        self.addCleanup(pygame.init)                 # the hard quit closes pygame
+        random.seed(11)
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
+            out = Path(td) / "output"
+            out.mkdir()
+            session = sim.SessionSimulator(sim.Participant.make(5, 11), Path(td), True, 11)
+            session.run_launch(["--pilot"], "20270301_080000", "quit", quit_at_experimenter_screen=True)
+            self.assertEqual([s[1] for s in session.screens], ["experimenter"])
+            self.assertEqual({c[0] for c in session.trackers["quit"].blocking_log}, {"open_session"})
+            stem = "p005_20270301_080000_PILOT"
+            files = {p.name for p in out.iterdir()}
+            self.assertEqual({f for f in files if f.endswith((".asc", ".edf")) or "EYETRACKING" in f}, set())
+            self.assertLessEqual({f"results_{stem}_b01_CALIBRATION.csv", f"delta_{stem}_b01_CALIBRATION.csv",
+                                  f"results_{stem}_b00_ALL.csv", f"results_{stem}_b00_POSTBLOCK_SLIDERS_ALL.csv"}, files)
+            self.assertEqual([len(read_rows(out / f"results_{stem}_{name}.csv"))
+                              for name in ("b01_CALIBRATION", "b00_ALL")], [40, 40])
+            delta = read_rows(out / f"delta_{stem}_b01_CALIBRATION.csv")[0]
+
+            conditions = list(dict.fromkeys(b["name"] for b in session.blocks[1:]))
+            for k, name in enumerate(conditions):
+                session.run_launch(["--pilot", "--block", name], f"20270301_08{k + 1}000", name)
+            problems, _, _ = sim.compare(session.gt, sim.output_rows(Path(td)))
+            self.assertEqual(problems, [])
+            resumed = read_rows(out / f"results_p005_20270301_081000_PILOT_b02_{conditions[0]}_P1.csv")
+            self.assertEqual({float(r["delta_fixed_mean"]) for r in resumed}, {float(delta["delta_block_mean"])})
+            if RSCRIPT:
+                data = Path(td) / "data"
+                for args in (("collate_data.R", out, data, "--include-pilot"),
+                             ("tests/validate_collated_data.R", data, "--allow-dummy-display", "--allow-no-eyetracker",
+                              "--expect-participants", "1", "--expect-pilot")):
+                    proc = subprocess.run([RSCRIPT, *map(str, args)], cwd=str(ROOT), capture_output=True, text=True,
+                                          timeout=300)
+                    self.assertEqual(proc.returncode, 0, proc.stdout[-3000:] + proc.stderr[-2000:])
+
+
 @unittest.skipUnless(RSCRIPT, "Rscript required for the collation/analysis chain")
 class PilotChainTests(unittest.TestCase):
     @classmethod
@@ -131,6 +176,7 @@ class PilotChainTests(unittest.TestCase):
                           "p12:resumed_AUTOMATION2_part2": (0, 1, 1, 0), "p12:resumed_AUTOMATION1": (0, 2, 2, 1),
                           "p12:resumed_MANUAL": (0, 2, 2, 1)})
         self.assertTrue(all(v["first_calls"] == ["open_block_file", "calibrate"] for v in setup.values()))
+        self.assertEqual({v["experimenter_screens"] for v in setup.values()}, {1})     # once per launch
 
     def test_comparator_detects_a_2ns_rt_error(self):
         import simulate_sessions as sim
