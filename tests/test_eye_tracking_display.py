@@ -34,6 +34,7 @@ import random
 import statistics
 import sys
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
@@ -66,6 +67,12 @@ def mean_luminance(surface) -> float:
 def is_grey(surface) -> bool:
     a = pygame.surfarray.array3d(surface)
     return bool((a[..., 0] == a[..., 1]).all() and (a[..., 1] == a[..., 2]).all())
+
+
+def text_box(surface) -> pygame.Rect:
+    """Bounding box of everything drawn on the plain between-block background."""
+    ys, xs = np.nonzero((pygame.surfarray.array3d(surface) != task.BG_INSTRUCTIONS[0]).any(axis=2).T)
+    return pygame.Rect(xs.min(), ys.min(), xs.max() - xs.min() + 1, ys.max() - ys.min() + 1)
 
 
 def dish_mask(w, h):
@@ -136,8 +143,6 @@ def render_frames(w, h, n_reps=2, seed=3):
     add("press any key")
     task.draw_et_operator_state(screen, fonts["body"], list(task.ET_OPERATOR_LINES))
     add("eye-tracker check")
-    task.draw_et_operator_state(screen, fonts["body"], task.ET_EXPERIMENTER_LINES)
-    add("wait for the experimenter")
     disp = calibration_display(screen, task.current_px_per_deg() if task.AOI_LAYOUT else 37.9)
     disp.draw_cal_target(*task.dish_center())
     add("drift-check target")
@@ -210,7 +215,7 @@ class LuminanceTests(unittest.TestCase):
     def test_every_condition_rendered(self):
         names = {r["frame"] for r in self.table}
         for needed in ("fixation", "trial CALIBRATION", "trial MANUAL", "feedback CORRECT", "feedback INCORRECT",
-                       "feedback TOO SLOW", "press any key", "eye-tracker check", "wait for the experimenter", "drift-check target",
+                       "feedback TOO SLOW", "press any key", "eye-tracker check", "drift-check target",
                        "trial AUTOMATION1 (0.95) aid BLACK", "trial AUTOMATION1 (0.95) aid WHITE",
                        "trial AUTOMATION2 (0.65) aid BLACK", "trial AUTOMATION2 (0.65) aid WHITE"):
             self.assertIn(needed, names)
@@ -291,29 +296,35 @@ class StimulusLuminanceTests(unittest.TestCase):
             widest = max(fonts["body"].size(line)[0] for line in task.ET_OPERATOR_LINES)
             self.assertLess(widest, 1.8 * task.DISH_RADIUS, (w, h))
 
-    def test_experimenter_screen_text(self):
-        """The wait before the first camera set-up: the agreed wording, one line each, inside the window (the two
-        sentences are wider than the brightness disc), drawn dark on both greys."""
+    def test_experimenter_screen_matches_the_other_plain_screens(self):
+        """The wait before the first camera set-up: the agreed wording, one line each, drawn plain (no brightness
+        disc, so outside the 2% rule for task frames): grey, as bright as the BREAK and block-complete screens, and
+        inside the window."""
         self.assertEqual(task.ET_EXPERIMENTER_LINES, (
             "Eye tracking", "", "Please let the experimenter know you are ready to move to the chin rest.", "",
             "Experimenter: press ENTER to start the camera set-up."))
-        for w, h in ((1280, 720), (1920, 1080), (1512, 982)):
+        for w, h in RESOLUTIONS:
             with self.subTest(res=(w, h)):
                 screen, fonts = setup(w, h)
-                task.draw_et_operator_state(screen, fonts["body"], task.ET_EXPERIMENTER_LINES)
+                task.draw_break_state(screen, fonts["title"], fonts["body"])
+                plain = [mean_luminance(screen)]
+                with patch.object(task, "wait_for_keypress"), patch.object(pygame.display, "flip"):
+                    task.show_block_complete_screen(screen, None, fonts["body"], "MANUAL")
+                plain.append(mean_luminance(screen))
+                task.draw_et_experimenter_state(screen, fonts["body"])
                 self.assertTrue(is_grey(screen))
-                widest = max(fonts["body"].size(line)[0] for line in task.ET_EXPERIMENTER_LINES)
-                self.assertLess(widest, w - 2 * task.S(100))
-                gap = int(fonts["body"].get_linesize() * 1.5)
-                top = task.dish_center()[1] - gap * len(task.ET_EXPERIMENTER_LINES) // 2
-                self.assertGreater(top - gap, 0)
-                self.assertLess(top + gap * len(task.ET_EXPERIMENTER_LINES), h)
+                self.assertEqual(tuple(screen.get_at((5, 5)))[:3], task.BG_INSTRUCTIONS)
+                for ref in plain:
+                    self.assertLess(abs(mean_luminance(screen) / ref - 1), .01)
+                box = text_box(screen)
+                self.assertTrue(screen.get_rect().inflate(-2 * task.S(120), -2 * task.S(120)).contains(box), box)
+                self.assertLessEqual(abs(box.centerx - w // 2), 2)
 
     def test_break_screen_between_the_parts(self):
         """The BREAK screen between a condition's two parts: the agreed wording, grey on the task background, and
-        its text inside the window at every resolution."""
+        its text inside the window at every resolution, with each sentence on one line of its own."""
         self.assertEqual(task.BREAK_TITLE, "BREAK")
-        self.assertEqual(task.BREAK_BODY, "You have finished the first half of this block. Take a short break, then "
+        self.assertEqual(task.BREAK_BODY, "You have finished the first half of this block.\nTake a short break, then "
                                           "press any key to start the second half.")
         for w, h in RESOLUTIONS:
             with self.subTest(res=(w, h)):
@@ -328,6 +339,8 @@ class StimulusLuminanceTests(unittest.TestCase):
                 self.assertLessEqual(max(xs), w - task.S(100))
                 self.assertGreater(min(ys), h * .2)
                 self.assertLess(max(ys), h * .8)
+                lines = task.layout_rich_text_blocks(task.BREAK_BODY, fonts["body"], max_width=w - task.S(240))
+                self.assertEqual(len(lines), 2)
 
     def test_luminance_fields_are_empty_before_calibration(self):
         saved = task.LUM_REF_DISH

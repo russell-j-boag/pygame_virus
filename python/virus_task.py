@@ -296,7 +296,7 @@ BLOCK_INSTRUCTIONS = {
 # instructions.py ("after the break in the middle of each block"): change both
 # if N_PARTS changes. PART_N_TRIALS needs no text change.
 BREAK_TITLE = "BREAK"
-BREAK_BODY = ("You have finished the first half of this block. "
+BREAK_BODY = ("You have finished the first half of this block.\n"     # each sentence on its own line
               "Take a short break, then press any key to start the second half.")
 
 
@@ -3946,8 +3946,7 @@ def run_et_operator_screen(screen, clock, font, block_name):
 
 
 # Before the launch's first camera set-up (the participant moves to the chin rest
-# here). Agreed wording, one line each, as in the ATC eye-tracking task; the two
-# sentences are wider than the brightness disc.
+# here). Agreed wording, one line each, as in the ATC eye-tracking task.
 ET_EXPERIMENTER_LINES = (
     "Eye tracking",
     "",
@@ -3974,15 +3973,25 @@ def run_et_experimenter_screen(screen, clock, font):
                 keys.append(event.key)
         return keys
 
-    draw_et_operator_state(screen, font, ET_EXPERIMENTER_LINES)
+    draw_et_experimenter_state(screen, font)
     pygame.display.flip()
     pressed_keys()                                    # drop what was queued before the screen was showing
     while True:
         clock.tick(FPS)
         if any(key in (pygame.K_RETURN, pygame.K_KP_ENTER) for key in pressed_keys()):
             return
-        draw_et_operator_state(screen, font, ET_EXPERIMENTER_LINES)
+        draw_et_experimenter_state(screen, font)
         pygame.display.flip()
+
+
+def draw_et_experimenter_state(screen, font):
+    """Plain, like the BREAK screen: no brightness disc, as the camera set-up follows straight after."""
+    screen.fill(BG_INSTRUCTIONS)
+    gap = int(font.get_linesize() * 1.5)
+    y0 = HEIGHT // 2 - gap * len(ET_EXPERIMENTER_LINES) // 2
+    for i, line in enumerate(ET_EXPERIMENTER_LINES):
+        if line:
+            draw_text(screen, font, line, TEXT_COLOR, (WIDTH // 2, y0 + i * gap))
 
 
 def draw_et_operator_state(screen, font, lines):
