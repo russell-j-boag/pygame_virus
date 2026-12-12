@@ -3,7 +3,7 @@
 Run on every collection computer, on the monitor used for testing, with the
 same settings as a session (fullscreen by default). It creates the task window
 exactly as virus_task.py does (python/display_timing.py), then for --seconds
-renders real trial frames: N_DOTS (2530) moving dots on the 120 Hz motion clock and the
+renders real trial frames: N_DOTS (2700) moving dots on the 120 Hz motion clock and the
 aid label, with a new dot field every second. It records every flip interval (PTB GetSecs, the RT
 clock), the CPU time per frame for motion + drawing, and late flips.
 

@@ -57,7 +57,7 @@ RESP_LABEL_BOTTOM_MARGIN_BASE = 8   # = virus_task.RESP_LABEL_BOTTOM_MARGIN_BASE
 RESP_LABEL_LINE_GAP_BASE = 3        # = virus_task.RESP_LABEL_LINE_GAP_BASE
 RESP_LABEL_INNER_X_BASE = 120       # = virus_task.RESP_LABEL_INNER_X_BASE
 DOT_RADIUS_BASE  = 3
-N_DOTS = 2530                       # = virus_task.N_DOTS
+N_DOTS = 2700                       # = virus_task.N_DOTS
 DOT_ALPHA = 255 
 EXAMPLE_DOTS_CACHE = None
 

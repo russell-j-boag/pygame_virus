@@ -361,10 +361,10 @@ RESP_LABEL_BOTTOM_MARGIN_BASE = 8   # bottom of the label block above the screen
 RESP_LABEL_LINE_GAP_BASE = 3        # between "V-BLACK" and "Press D" (base px)
 RESP_LABEL_INNER_X_BASE = 120       # screen centre to each column's inner edge (base px)
 DOT_RADIUS_BASE  = 3
-# The original 3600 dots scaled with the dish area (3600 x (218/260)^2 = 2530.9)
-# to keep the dot density, rounded to the nearest EVEN count so a 50/50 sample
+# 2700 dots (user's choice, 2026-12-12): about 7% denser than the original 3600 in a
+# radius-260 dish, which would be 2531 here. Keep the count EVEN so that a 50/50 sample
 # exists exactly and the hardest sample (DELTA_MIN = 1/N_DOTS) differs by 2 dots.
-N_DOTS = 2530
+N_DOTS = 2700
 DOT_ALPHA = 255  # 0–255 (lower = more transparent)
 
 # Fixation cross
@@ -1821,8 +1821,8 @@ def dish_center():
 # drawing, so dot overlap is included.
 #
 # Each trial also logs the luminance of its own sample at onset: V-BLACK
-# samples are darker than V-WHITE ones (about +/-24% of the dish, +/-5% of the
-# whole screen, at the largest delta 0.25; about +/-0.7% of the screen at a
+# samples are darker than V-WHITE ones (about +/-25% of the dish, +/-5% of the
+# whole screen, at the largest delta 0.25; about +/-0.6% of the screen at a
 # typical calibrated delta of 0.03). Analyses of pupil size should control for
 # stim_mean_lum / screen_lum_diff_pct.
 

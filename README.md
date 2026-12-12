@@ -2,7 +2,7 @@
 
 Virus detection task (random-dot classification, after Bartlett & McCarley) in
 Pygame, with **EyeLink eye tracking** in the main blocks. Participants judge whether a
-sample of 2530 moving black and white dots has more BLACK (V-BLACK, one key) or
+sample of 2700 moving black and white dots has more BLACK (V-BLACK, one key) or
 more WHITE (V-WHITE, the other key), alone or with an automated decision aid of
 95% or 65% accuracy: the original `pygame_virus` manual / 95% aid / 65% aid
 design, in 400-trial blocks with a break halfway. It runs in parallel with the ATC eye-tracking task
@@ -46,10 +46,9 @@ of effort, and every trial records how bright its sample actually was.
   participants: see `BEFORE_DATA_COLLECTION.md`.
 - The dish keeps its original position but is about 16% smaller (radius 218
   base px instead of 260) so every gaze region gets the full 1° padding at the
-  90 cm viewing distance (see below); the dot count is scaled with its area to keep
-  the original density
-  (3600 × (218/260)² = 2530.9, rounded to the nearest even number, 2530, so a
-  50/50 sample exists and the hardest sample, `DELTA_MIN` = 1/2530, differs by
+  90 cm viewing distance (see below). It holds 2700 dots, about 7% denser than the
+  original (3600 dots in the larger dish; the same density would be 2531). The count
+  is even, so a 50/50 sample exists and the hardest sample, `DELTA_MIN` = 1/2700, differs by
   two dots).
 - The original 10 s response deadline and block instructions (without the
   transparency study's slide, so they match the ATC task); the aid shows
@@ -69,16 +68,16 @@ of effort, and every trial records how bright its sample actually was.
 - **Brightness disc**: the fixation, feedback, "press any key" and
   eye-tracker screens draw a plain disc in place of the dish, in the grey whose
   luminance equals the mean of 50/50 dish renders (calibrated at launch for the
-  window size: grey 148 at 1920×1080). Every between-sample frame stays within
+  window size: grey 149 at 1920×1080). Every between-sample frame stays within
   ±2% of the mean trial-frame luminance (`tests/test_eye_tracking_display.py`;
-  observed −1.3% to +0.8% at 1920×1080).
+  observed −1.3% to +0.7% at 1920×1080).
 - **Per-trial luminance**: the sample's own luminance is measured exactly
   (pixel masks over the dish, during trial preparation) and logged:
   `stim_mean_lum`, `stim_lum_diff_pct` (dish vs the 50/50 reference),
   `screen_lum_diff_pct` (whole frame), `lum_ref_5050`, `brightness_disc_grey`.
   V-BLACK samples are darker and V-WHITE lighter than the reference: about
-  ±3% of dish luminance at the calibrated difficulty (±0.7% of the frame), up
-  to ±24% at the easiest allowed sample. Use `stim_lum_diff_pct` as a covariate
+  ±3% of dish luminance at the calibrated difficulty (±0.6% of the frame), up
+  to ±25% at the easiest allowed sample. Use `stim_lum_diff_pct` as a covariate
   in pupil analyses.
 
 ## Eye tracking (`python/eyetracker.py`)

@@ -113,7 +113,7 @@ PASS  (report: analysis_outputs/display_timing/display_win32_<UTC>.json)
 
 - `sync=vsync_verified`.
 - Late flips (intervals > 1.5 × the refresh period) occur on fewer than 1% of frames.
-- The median draw time (2530 moving dots) is under 50% of the refresh period.
+- The median draw time (2700 moving dots) is under 50% of the refresh period.
 
 Note the refresh rate. If the check FAILS, the reasons are printed. Check the
 driver vsync setting, turn off variable refresh, close other programs, and re-run.
