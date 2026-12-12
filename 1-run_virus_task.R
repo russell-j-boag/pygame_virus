@@ -10,7 +10,8 @@ run_instructions()
 # Run task (CALIBRATION without eye tracking, then MANUAL / 95% aid / 65% aid,
 # counterbalanced, each as two 200-trial parts with a break) with the EyeLink.
 # The participant does the instructions and CALIBRATION without the chin rest
-# and moves to it when the camera set-up appears before the first condition.
+# and moves to it before the first condition, when the screen asks them to let
+# the experimenter know; the experimenter presses Enter to start the camera set-up.
 # MEASURE the screen width and viewing distance in the lab and set them:
 run_task(eyetracker = "eyelink", screen_width_cm = 53, view_distance_cm = 60)
 

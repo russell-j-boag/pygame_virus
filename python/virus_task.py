@@ -3945,6 +3945,46 @@ def run_et_operator_screen(screen, clock, font, block_name):
         pygame.display.flip()
 
 
+# Before the launch's first camera set-up (the participant moves to the chin rest
+# here). Agreed wording, one line each, as in the ATC eye-tracking task; the two
+# sentences are wider than the brightness disc.
+ET_EXPERIMENTER_LINES = (
+    "Eye tracking",
+    "",
+    "Please let the experimenter know you are ready to move to the chin rest.",
+    "",
+    "Experimenter: press ENTER to start the camera set-up.",
+)
+
+
+def run_et_experimenter_screen(screen, clock, font):
+    """Wait for the experimenter before the launch's first camera set-up.
+
+    Only Enter (main or keypad) continues, so a participant still tapping the
+    response keys cannot skip it (stricter than run_et_operator_screen on
+    purpose). Keys pressed before the screen appeared are dropped; the hard quit
+    works throughout.
+    """
+    def pressed_keys():
+        keys = []
+        for event in pygame.event.get():
+            if event.type == pygame.KEYDOWN:
+                if is_hard_quit_event(event):
+                    quit_clean()
+                keys.append(event.key)
+        return keys
+
+    draw_et_operator_state(screen, font, ET_EXPERIMENTER_LINES)
+    pygame.display.flip()
+    pressed_keys()                                    # drop what was queued before the screen was showing
+    while True:
+        clock.tick(FPS)
+        if any(key in (pygame.K_RETURN, pygame.K_KP_ENTER) for key in pressed_keys()):
+            return
+        draw_et_operator_state(screen, font, ET_EXPERIMENTER_LINES)
+        pygame.display.flip()
+
+
 def draw_et_operator_state(screen, font, lines):
     screen.fill(BG)
     draw_brightness_disc(screen)
@@ -3960,8 +4000,9 @@ def et_start_block(tracker, et_state, screen, clock, fonts, participant_id, run_
     """Per-part EDF, (re)calibration and drift check at the dish centre, before the part's first trial.
 
     The first tracked part of a launch (part 1 of the first condition in a full
-    session) runs the camera set-up, calibration and validation; every later
-    part gets the operator screen (C = recalibrate) and the drift check.
+    session) waits for the experimenter (run_et_experimenter_screen), then runs
+    the camera set-up, calibration and validation; every later part gets the
+    operator screen (C = recalibrate) and the drift check.
     """
     info = {"calibration_done": 0}
     if tracker.mode == "none":
@@ -3975,6 +4016,7 @@ def et_start_block(tracker, et_state, screen, clock, fonts, participant_id, run_
                 f"run {run_timestamp}")
     tracker.open_block_file(host, local, preamble=preamble)
     if not et_state["calibrated"]:
+        run_et_experimenter_screen(screen, clock, fonts["body"])
         info.update(tracker.calibrate())              # first tracked part: camera setup + calibration + validation
         et_state["calibrated"] = True
     elif run_et_operator_screen(screen, clock, fonts["body"], block_name) == "recalibrate":
@@ -4148,8 +4190,9 @@ def run_session_blocks(screen, clock, dot_layer, center, fonts, km, timing, trac
     the block intro there instead of the BREAK screen.
 
     Eye tracking: every part of a condition is one EDF, opened at its start
-    (et_start_block: first tracked part of the launch = camera set-up +
-    calibration + validation; later parts = operator screen; then a drift check).
+    (et_start_block: first tracked part of the launch = wait for the experimenter
+    + camera set-up + calibration + validation; later parts = operator screen;
+    then a drift check).
     CALIBRATION is not eye-tracked: no EDF and no tracker call; its trials use a
     NullTracker, so the rows carry et_mode = none and blank tracker columns.
     Every part's trial file and the launch-level exports are written at the

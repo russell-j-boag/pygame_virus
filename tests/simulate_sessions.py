@@ -99,6 +99,7 @@ STALLS = {"stall_8ms": .008, "stall_20ms": .020, "stall_50ms": .050}
 TOL = 1e-9
 TRACKER_OFFSET_MS = 7_654_321.0
 TRACKER_DRIFT_PPM = 35.0
+EXPERIMENTER_SCREEN_KEYS = (pygame.K_RETURN, pygame.K_d, pygame.K_j, pygame.K_SPACE, pygame.K_RETURN)
 TRACKER_SEND_LATENCY_S = 0.0002
 MSG_TOL_MS = 1.0
 GT_FIELDS = (
@@ -164,7 +165,7 @@ class SessionSimulator:
         self.gt = []
         self.ctx = {}
         self.trackers = {}          # launch -> SimulatedTracker
-        self.screens = []           # (launch, "break", block and part of the trial before it, time)
+        self.screens = []           # (launch, "break" / "experimenter", block and part of the trial before it, time)
         self.launch = None
         self.abort_pending = None
         self.aborted = False
@@ -315,15 +316,19 @@ class SessionSimulator:
         self.gt.append(g)
 
     # ---- launches --------------------------------------------------------------------------
-    def run_launch(self, argv, run_ts, launch, abort=None):
-        """abort = (position among the session's parts, trial): hard-quit before that trial's onset."""
+    def run_launch(self, argv, run_ts, launch, abort=None, eyetracker="simulated", tracker=None):
+        """abort = (position among the session's parts, trial): hard-quit before that trial's onset.
+
+        ``tracker`` replaces the simulated tracker (with its mode in ``eyetracker``), e.g. pylink's dummy mode
+        (tests/test_eyetracker.py).
+        """
         self.launch = launch
         if abort is not None:
             quit_part = self.blocks[abort[0] - 1]
             abort = (quit_part["SESSION_IDX"], quit_part["PART"], abort[1])
         self.abort_pending = abort
         self.aborted = False
-        args = task.parse_cli_args(argv + ["--eyetracker", "simulated"])
+        args = task.parse_cli_args(argv + ["--eyetracker", eyetracker])
         t = self.timing
         rng = self.p.rng
 
@@ -341,10 +346,25 @@ class SessionSimulator:
             note_screen("break")
             advance(1.0)
 
-        tracker = et.SimulatedTracker(
-            t.now, advance, offset_ms=TRACKER_OFFSET_MS + 1000.0 * self.p.pid + 37.0 * len(self.trackers),
-            drift_ppm=TRACKER_DRIFT_PPM, seed=self.seed * 31 + self.p.pid * 7 + len(self.trackers),
-            send_latency_s=TRACKER_SEND_LATENCY_S, advance_fn=advance)
+        real_experimenter_screen = task.run_et_experimenter_screen
+
+        def experimenter_screen(*a):
+            # The real screen: an Enter queued before it shows is dropped, the participant's D, J and Space are
+            # ignored, and the experimenter's Enter continues.
+            note_screen("experimenter")
+            keys = list(EXPERIMENTER_SCREEN_KEYS)
+            with patch.object(pygame.event, "get", side_effect=lambda *a, **k: [
+                    pygame.event.Event(pygame.KEYDOWN, key=keys.pop(0), mod=0, unicode="")]):
+                real_experimenter_screen(*a)
+            if keys:
+                raise RuntimeError(f"The experimenter screen closed with {len(keys)} key(s) still to come")
+            advance(20.0)
+
+        if tracker is None:
+            tracker = et.SimulatedTracker(
+                t.now, advance, offset_ms=TRACKER_OFFSET_MS + 1000.0 * self.p.pid + 37.0 * len(self.trackers),
+                drift_ppm=TRACKER_DRIFT_PPM, seed=self.seed * 31 + self.p.pid * 7 + len(self.trackers),
+                send_latency_s=TRACKER_SEND_LATENCY_S, advance_fn=advance)
         self.trackers[launch] = tracker
         operator_choices = iter(["recalibrate"] + ["continue"] * 10)   # one recalibration per launch
 
@@ -363,6 +383,7 @@ class SessionSimulator:
                     ("run_single_trial", self.wrap_run_single_trial(task.run_single_trial)),
                     ("create_display_surface", self.wrap_display(task.create_display_surface)),
                     ("make_tracker", lambda *a, **k: tracker),
+                    ("run_et_experimenter_screen", experimenter_screen),
                     ("run_et_operator_screen", lambda *a, **k: next(operator_choices)),
                     ("run_participant_number_screen", lambda *a: {"participant": self.p.pid}),
                     ("run_instructions", intro_wait),
@@ -677,7 +698,8 @@ def check_placement(sim):
 def check_tracker_setup(sim):
     """CALIBRATION is not eye-tracked and every condition part is: no tracker call between the first and the
     last CALIBRATION trial; the launch's first calibration opens the first tracked part (part 1 of the first
-    condition in a full session); one EDF per tracked part, with unique Host PC names; and the BREAK screen once between the two parts of each condition
+    condition in a full session), right after the launch's one "wait for the experimenter" screen; one EDF per
+    tracked part, with unique Host PC names; and the BREAK screen once between the two parts of each condition
     run within one launch."""
     bad, stats = [], {}
     for launch, tracker in sim.trackers.items():
@@ -702,6 +724,13 @@ def check_tracker_setup(sim):
                 bad.append(f"{launch}: calibration before the end of CALIBRATION")
             if first_cal[2] > first_tracked["fixation_onset_s"]:
                 bad.append(f"{launch}: first calibration after the first tracked trial")
+        waits = [x[4] for x in sim.screens if x[:2] == (launch, "experimenter")]
+        if len(waits) != (1 if first_tracked is not None else 0):
+            bad.append(f"{launch}: {len(waits)} experimenter screens for {len(tracked_parts)} tracked parts")
+        elif waits:
+            after = [c[0] for c in calls if c[1] >= waits[0]]
+            if after[:1] != ["calibrate"] or (cal and waits[0] < cal[-1]["feedback_onset_s"]):
+                bad.append(f"{launch}: experimenter screen not right before the first camera set-up ({after[:2]})")
         n_open = names.count("open_block_file")
         if n_open != len(tracked_parts):
             bad.append(f"{launch}: {n_open} EDFs opened for {len(tracked_parts)} tracked parts")
@@ -711,6 +740,7 @@ def check_tracker_setup(sim):
             bad.append(f"{launch}: BREAK screens {breaks} (expected after part 1 of {both})")
         stats[launch] = dict(calibration_trials=len(cal), tracked_parts=len(tracked_parts), edfs_opened=n_open,
                              calibrations=names.count("calibrate"), breaks=len(breaks),
+                             experimenter_screens=len(waits),
                              first_calls=names[:2])
     return bad, stats
 
@@ -857,7 +887,7 @@ def print_summary(report):
               f"{p['violations']} violations, min clearance {p['min_clearance_ms']} ms")
     for name, p in report["tracker_setup"].items():
         print(f"[SET-UP] {name}: {p['calibration_trials']} untracked CALIBRATION trials, {p['tracked_parts']} "
-              f"tracked parts, {p['edfs_opened']} EDFs, {p['calibrations']} calibration(s), {p['breaks']} break(s); "
+              f"tracked parts, {p['edfs_opened']} EDFs, {p['calibrations']} calibration(s), {p['breaks']} break(s), {p['experimenter_screens']} experimenter screen(s); "
               f"first calls {p['first_calls']}")
     for s in report["steps"]:
         print(f"  [{'PASS' if s['returncode'] == 0 else 'FAIL'}] {s['step']} ({s['seconds']} s)")

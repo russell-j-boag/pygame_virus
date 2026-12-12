@@ -275,6 +275,74 @@ class PylinkDummyTests(unittest.TestCase):
         self.assertFalse(tr.session_open)
         self.assertEqual(tr.window_violations, [])
 
+    def test_pilot_session_in_dummy_mode(self):
+        """run_experiment, pilot size, through the real pylink (pylink.EyeLink(None)): nothing raises, and the order
+        of screens and tracker calls, logged as they happen. Not covered, because dummy mode never reaches them:
+        doTrackerSetup, doDriftCorrect, the tracker clock and a real EDF transfer."""
+        import pylink
+        import simulate_sessions as sim
+        log, shown = [], [0]
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
+            (Path(td) / "output").mkdir()
+            session = sim.SessionSimulator(sim.Participant.make(5, 11), Path(td), True, 11)
+
+            def note(entry):
+                for screen in session.screens[shown[0]:]:           # shown since the last tracker call
+                    log.append(f"screen {screen[1]}")
+                shown[0] = len(session.screens)
+                if entry not in log[-1:]:
+                    log.append(entry)
+
+            class Recorder:
+                """The real EyeLink object, with its calls noted."""
+                def __init__(self, el):
+                    self.el = el
+
+                def __getattr__(self, name):
+                    method = getattr(self.el, name)
+
+                    def call(*args):
+                        text = str(args[0]) if args else ""
+                        if name == "openDataFile":
+                            note(f"open EDF {text[0]} after {len(session.gt)} trials")
+                        elif name in ("receiveDataFile", "close"):
+                            note(name)
+                        elif name == "sendMessage" and text.startswith("BLOCK_"):
+                            note(text)
+                        elif name == "sendMessage" and text.startswith("TRIALID"):
+                            note("trials " + text.split()[1].split("T")[0])
+                        return method(*args)
+                    return call
+
+            module = types.SimpleNamespace(**{**vars(pylink), "EyeLink": lambda ip: Recorder(pylink.EyeLink(ip))})
+            tracker = et.make_tracker("dummy", clock_fn=session.timing.now, pylink_module=module,
+                                      wait_fn=lambda s: setattr(session.timing, "t", session.timing.t + s))
+            for name in ("calibrate", "drift_check"):
+                def wrapped(*args, _name=name, _method=getattr(tracker, name)):
+                    note(_name)
+                    return _method(*args)
+                setattr(tracker, name, wrapped)
+            session.run_launch(["--pilot"], "20270301_070000", "dummy", eyetracker="dummy", tracker=tracker)
+            with open(Path(td) / "output/results_p005_20270301_070000_PILOT_EYETRACKING.csv", newline="") as fh:
+                parts = [(r["block_idx"], r["part"], r["et_mode"], r["edf_transfer_status"], r["n_trials_recorded"],
+                          r["blocking_calls_in_window"]) for r in csv.DictReader(fh)]
+
+        self.assertEqual(len(session.gt), 160)
+        expected, trials = [], 40                                     # the whole staircase before the first EDF
+        for k, (name, b_idx, part) in enumerate((b["name"], b["SESSION_IDX"], b["PART"]) for b in session.blocks[1:]):
+            expected += ["screen break"] if part == 2 else []
+            expected += [f"open EDF {'ABCDEF'[k]} after {trials} trials"]
+            # the simulated experimenter recalibrates at the first operator screen only (part 2 of the first condition)
+            expected += ["screen experimenter", "calibrate"] if k == 0 else ["calibrate"] if k == 1 else []
+            expected += ["drift_check", f"BLOCK_START {name} {b_idx} PART {part}", f"trials B{b_idx}P{part}",
+                         f"BLOCK_END {name} {b_idx} PART {part}", "receiveDataFile"]
+            trials += 20
+        self.assertEqual(log, expected + ["close"])
+        self.assertEqual(parts, [(str(b), str(p), "dummy", "dummy_no_file", "20", "0")
+                                 for b in (2, 3, 4) for p in (1, 2)])
+        self.assertEqual(tracker.window_violations, [])
+        self.assertFalse(tracker.session_open)
+
     def test_real_custom_display_subclass(self):
         import pylink
         import eyelink_pygame_display as eld

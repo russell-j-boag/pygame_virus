@@ -136,6 +136,8 @@ def render_frames(w, h, n_reps=2, seed=3):
     add("press any key")
     task.draw_et_operator_state(screen, fonts["body"], list(task.ET_OPERATOR_LINES))
     add("eye-tracker check")
+    task.draw_et_operator_state(screen, fonts["body"], task.ET_EXPERIMENTER_LINES)
+    add("wait for the experimenter")
     disp = calibration_display(screen, task.current_px_per_deg() if task.AOI_LAYOUT else 37.9)
     disp.draw_cal_target(*task.dish_center())
     add("drift-check target")
@@ -208,7 +210,7 @@ class LuminanceTests(unittest.TestCase):
     def test_every_condition_rendered(self):
         names = {r["frame"] for r in self.table}
         for needed in ("fixation", "trial CALIBRATION", "trial MANUAL", "feedback CORRECT", "feedback INCORRECT",
-                       "feedback TOO SLOW", "press any key", "eye-tracker check", "drift-check target",
+                       "feedback TOO SLOW", "press any key", "eye-tracker check", "wait for the experimenter", "drift-check target",
                        "trial AUTOMATION1 (0.95) aid BLACK", "trial AUTOMATION1 (0.95) aid WHITE",
                        "trial AUTOMATION2 (0.65) aid BLACK", "trial AUTOMATION2 (0.65) aid WHITE"):
             self.assertIn(needed, names)
@@ -288,6 +290,24 @@ class StimulusLuminanceTests(unittest.TestCase):
             _, fonts = setup(w, h)
             widest = max(fonts["body"].size(line)[0] for line in task.ET_OPERATOR_LINES)
             self.assertLess(widest, 1.8 * task.DISH_RADIUS, (w, h))
+
+    def test_experimenter_screen_text(self):
+        """The wait before the first camera set-up: the agreed wording, one line each, inside the window (the two
+        sentences are wider than the brightness disc), drawn dark on both greys."""
+        self.assertEqual(task.ET_EXPERIMENTER_LINES, (
+            "Eye tracking", "", "Please let the experimenter know you are ready to move to the chin rest.", "",
+            "Experimenter: press ENTER to start the camera set-up."))
+        for w, h in ((1280, 720), (1920, 1080), (1512, 982)):
+            with self.subTest(res=(w, h)):
+                screen, fonts = setup(w, h)
+                task.draw_et_operator_state(screen, fonts["body"], task.ET_EXPERIMENTER_LINES)
+                self.assertTrue(is_grey(screen))
+                widest = max(fonts["body"].size(line)[0] for line in task.ET_EXPERIMENTER_LINES)
+                self.assertLess(widest, w - 2 * task.S(100))
+                gap = int(fonts["body"].get_linesize() * 1.5)
+                top = task.dish_center()[1] - gap * len(task.ET_EXPERIMENTER_LINES) // 2
+                self.assertGreater(top - gap, 0)
+                self.assertLess(top + gap * len(task.ET_EXPERIMENTER_LINES), h)
 
     def test_break_screen_between_the_parts(self):
         """The BREAK screen between a condition's two parts: the agreed wording, grey on the task background, and

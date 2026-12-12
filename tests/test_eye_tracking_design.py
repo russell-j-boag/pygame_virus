@@ -610,6 +610,7 @@ class BlockSetupTests(unittest.TestCase):
         choices = iter(["continue", "recalibrate"])
         parts = ((2, "MANUAL", 1), (2, "MANUAL", 2), (3, "AUTOMATION1", 1))
         with tempfile.TemporaryDirectory() as td, \
+                patch.object(task, "run_et_experimenter_screen") as wait, \
                 patch.object(task, "run_et_operator_screen", side_effect=lambda *a: next(choices)) as op:
             for k, (b_idx, name, part) in enumerate(parts):
                 started = task.et_start_block(tracker, state, screen, clock, fonts, 7, "20270301_101500_PILOT",
@@ -620,6 +621,7 @@ class BlockSetupTests(unittest.TestCase):
                 task.et_end_block(tracker, state, 7, "20270301_101500_PILOT", True, b_idx, name, started, td,
                                   part=part)
             self.assertEqual(op.call_count, 2)
+            self.assertEqual(wait.call_count, 1)                  # once per launch, not before a recalibration
             path = task.eyetracking_csv_path(td, 7, "20270301_101500_PILOT")
             with open(path, newline="") as fh:
                 rows = list(csv.DictReader(fh))
@@ -689,6 +691,7 @@ class SessionFlowTests(unittest.TestCase):
                                 ("show_block_intro", lambda screen, clock, fonts, cfg, *k: events.append(
                                     ("intro", cfg["name"], cfg["PART"]))),
                                 ("show_break_screen", screen_event("break")),
+                                ("run_et_experimenter_screen", screen_event("experimenter")),
                                 ("run_et_operator_screen", lambda *a, **k: events.append(("operator",)) or "continue"),
                                 ("show_block_complete_screen", screen_event("complete")),
                                 ("run_post_block_measures", screen_event("post_block")),
@@ -723,7 +726,7 @@ class SessionFlowTests(unittest.TestCase):
         for k, name in enumerate(order, start=2):
             stem = f"results_p002_20270301_101500_PILOT_b{k:02d}_{name}"
             expected += [("intro", name, 1), ("open_block_file", f"{stem}_P1.edf")]
-            expected += [("calibrate", None)] if name == order[0] else [("operator",)]
+            expected += [("experimenter",), ("calibrate", None)] if name == order[0] else [("operator",)]
             expected += [("drift_check", None), ("trial", name, 1), ("break",),
                          ("open_block_file", f"{stem}_P2.edf"), ("operator",), ("drift_check", None),
                          ("trial", name, 2), ("complete",), ("post_block",)]
@@ -738,9 +741,59 @@ class SessionFlowTests(unittest.TestCase):
         parts = task.select_single_block("AUTOMATION1", 2, pilot=True, part=2)
         events, state = self.run_flow(parts)
         names = [e[0] for e in events if e[0] != "trial"]
-        self.assertEqual(names, ["intro", "open_block_file", "calibrate", "drift_check", "complete", "post_block"])
+        self.assertEqual(names, ["intro", "open_block_file", "experimenter", "calibrate", "drift_check", "complete",
+                                 "post_block"])
         self.assertEqual([e[3] for e in events if e[0] == "trial"], list(range(21, 41)))
         self.assertEqual([r["part"] for r in state["rows"]], [2])
+
+    def test_no_experimenter_screen_without_a_tracker_set_up(self):
+        for parts, mode in ((task.select_single_block("CALIBRATION", 2, pilot=True), "simulated"),
+                            (task.build_blocks_for_participant(2, pilot=True), "none")):
+            with self.subTest(mode=mode):
+                events, _ = self.run_flow(parts, mode=mode)
+                names = {e[0] for e in events}
+                self.assertIn("trial", names)
+                self.assertFalse(names & {"experimenter", "operator", "calibrate", "drift_check"}, names)
+
+
+class ExperimenterScreenTests(unittest.TestCase):
+    """run_et_experimenter_screen: only Enter continues, and only once the screen is showing."""
+
+    def tearDown(self):
+        reset_geometry()
+
+    def run_screen(self, polls):
+        """polls: the keys returned by each pygame.event.get() (the first is the queue before the screen)."""
+        screen, fonts = setup_display(1280, 720)
+        polls, log = [list(p) for p in polls], []
+
+        def get(*a, **k):
+            log.append(polls.pop(0))            # IndexError: still waiting after the last poll
+            return [pygame.event.Event(pygame.KEYDOWN, key=key, mod=mod, unicode="") for key, mod in log[-1]]
+        with patch.object(pygame.event, "get", side_effect=get), \
+                patch.object(pygame.display, "flip", side_effect=lambda: log.append("flip")):
+            task.run_et_experimenter_screen(screen, types_clock(), fonts["body"])
+        return log, polls
+
+    def test_only_enter_continues(self):
+        ignored = [[(k, 0)] for k in (pygame.K_d, pygame.K_j, pygame.K_SPACE, pygame.K_c, pygame.K_q,
+                                      pygame.K_ESCAPE)]
+        for enter in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            log, left = self.run_screen([[]] + ignored + [[], [(enter, 0)], []])
+            self.assertEqual(left, [[]])                                    # returned at Enter, not before
+        with self.assertRaises(IndexError):
+            self.run_screen([[]] + ignored)                                 # never Enter: never continues
+
+    def test_keys_queued_before_the_screen_are_dropped(self):
+        log, left = self.run_screen([[(pygame.K_RETURN, 0), (pygame.K_d, 0)], [], [(pygame.K_RETURN, 0)]])
+        self.assertEqual(left, [])
+        self.assertEqual(log[0], "flip")                                    # showing before the queue is emptied
+
+    def test_hard_quit_works(self):
+        quit_key = (pygame.K_q, pygame.KMOD_LALT)
+        for polls in ([[quit_key]], [[], [(pygame.K_d, 0)], [quit_key]]):
+            with patch.object(task, "quit_clean", side_effect=SystemExit), self.assertRaises(SystemExit):
+                self.run_screen(polls)
 
 
 def types_clock():
