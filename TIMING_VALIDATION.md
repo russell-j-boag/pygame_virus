@@ -33,8 +33,11 @@ python tests/simulate_sessions.py                # 3 full-length simulated parti
 simulated keyboard at 1920×1080. It injects presses before onset, keys held across
 onset, double presses, 8/20/50 ms readout stalls, responses at onset, responses
 under 200 ms, responses 1 µs before the deadline that are read after it, responses
-at or after the deadline, and timeouts. The last participant is hard-quit in the
-middle of a block and resumed with one `--block` launch per remaining block. The
+at or after the deadline, and timeouts. The last participant is hard-quit in part 2
+of their first condition and resumed with `--block X --part 2`, then one `--block`
+launch per remaining condition. CALIBRATION is not eye-tracked; the script also
+checks that no tracker call happens during it, that the first camera set-up opens
+part 1 of the first condition, and that each part has its own EDF. The
 simulated eye tracker runs on its own clock (GetSecs × 1000 + an offset + 35 ppm
 drift) and each message costs 0.2 ms. The script checks every row against ground
 truth (|error| < 1e-9 s); every tracker message (`STIM_ONSET`, `RESPONSE` /
@@ -124,10 +127,11 @@ then say `unverified_override`, and the validator rejects them.)
 run_task(pilot = TRUE, screen_width_cm = <measured>, view_distance_cm = <measured>)  # participant 999
 ```
 
-The pilot has 40 CALIBRATION trials (shown as "Manual block") and then 20 trials
-in each of the 3 main blocks, with the EyeLink recording (do step 7 first). Follow
-this script, and note the block and trial number of each behaviour (the
-"Samples left" counter is on screen):
+The pilot has 40 CALIBRATION trials (shown as "Manual block"; not eye-tracked, so do
+them without the chin rest) and then 2 parts of 20 trials in each of the 3 main
+blocks, with the EyeLink recording (do step 7 first). Follow this script, and note
+the block, part and trial number of each behaviour (the on-screen "Samples left"
+counter restarts in each part):
 
 | # | Do this | Expected in the data |
 |---|---------|----------------------|
@@ -136,8 +140,8 @@ this script, and note the block and trial number of each behaviour (the
 | c | On 2 trials, press both keys in quick succession. | `response` is the first key. The second is ignored. |
 | d | On ≥ 3 trials, respond as fast as you can (anticipate the onset). | Some `rt_s` < 0.200 are kept in the raw data. The validator reports them under `answered_lt_200ms`, and the analyses exclude them (RT200 rule). |
 | e | Let ≥ 3 trials time out (no key for 10 s). | `response = TIMEOUT`, `feedback = TOO SLOW`, `correct = FALSE`, and `rt_s` and `response_timestamp_s` are blank. |
-| f | In the second main block (MANUAL for participant 999, whose order is AUTOMATION1, MANUAL, AUTOMATION2), after ~5 trials, press **Alt+Q** (Option+Q on a Mac). Esc is deliberately ignored by this task. | The launch ends. That block is not exported (no `_b03_MANUAL.csv`), but its partial EDF is transferred and its row in `_EYETRACKING.csv` shows the trials recorded. |
-| g | Resume: run the quit block and then the last block, one launch each: `run_task(pilot = TRUE, block = "MANUAL")`, then `run_task(pilot = TRUE, block = "AUTOMATION2")`. | Each launch prints `Using most recent prior CALIBRATION delta for participant 999 from ...` (the saved staircase summary), calibrates the tracker again, and writes its own `_b00_ALL`, `_DISPLAY_CHECK` and `_EYETRACKING` files. `block_idx`, `global_trial` and `et_trialid` continue the designed session. |
+| f | In part 2 of the second main block (MANUAL for participant 999, whose order is AUTOMATION1, MANUAL, AUTOMATION2), after ~5 trials, press **Alt+Q** (Option+Q on a Mac). Esc is deliberately ignored by this task. | The launch ends. Part 1 is kept (`_b03_MANUAL_P1.csv`); part 2 is not exported (no `_b03_MANUAL_P2.csv`), but its partial EDF is transferred and its row in `_EYETRACKING.csv` shows the trials recorded. |
+| g | Resume: run the quit part and then the last block, one launch each: `run_task(pilot = TRUE, block = "MANUAL", part = 2)`, then `run_task(pilot = TRUE, block = "AUTOMATION2")`. | Each launch prints `Using most recent prior CALIBRATION delta for participant 999 from ...` (the saved staircase summary), calibrates the tracker again, and writes its own `_b00_ALL`, `_DISPLAY_CHECK` and `_EYETRACKING` files. `block_idx`, `part`, `global_trial` and `et_trialid` continue the designed session. |
 
 ## 5. Collate, validate and prepare for analysis
 
@@ -157,7 +161,7 @@ system2(py, c("analysis/gaze_measures.py", "--data", "data/pilot_check", "--asc-
 
 **PASS criteria:**
 
-- The validator ends with `VALIDATION PASS`. It lists the block quit in (f) under
+- The validator ends with `VALIDATION PASS`. It lists the part quit in (f) under
   "started but not exported" (INFO) and confirms it was run again.
 - The DMC preparer prints `[DMC PREP PASS] ...`, and the R check prints `DMC INPUT PASS`.
   The R check needs the `digest` package, which is part of the DMC pipeline's dependencies.
@@ -173,16 +177,19 @@ system2(py, c("analysis/gaze_measures.py", "--data", "data/pilot_check", "--asc-
   - ≥ 3 timeouts;
   - fast RTs (`answered_lt_200ms` > 0) kept in the raw data;
   - `ignored_pre_onset` ≥ 0;
-  - every exported block complete, the session's `global_trial` contiguous across launches.
+  - every exported part complete, each condition's two parts consecutive and in order,
+    exact counts per part and per condition, and the session's `global_trial`
+    contiguous across launches.
 - `rt_s == response_timestamp_s − stimulus_onset_s` to < 1e-9 s, timeouts are blank,
   the staircase replays exactly, and the counterbalance row matches the table for
   participant 999 (row 3: AUTOMATION1, MANUAL, AUTOMATION2; D = V-BLACK).
 - The luminance section: one disc grey per launch, V-BLACK samples darker and V-WHITE
   lighter than the 50/50 reference.
-- Eye tracking: `et_mode` is `eyelink` on every row; one tracker-block row per exported
-  block with `edf_transfer_status = ok` and `edf_bytes` > 0; calibration at the start of
-  every launch; no blocking tracker call in a response window; the tracker clock runs at
-  1000 ms per GetSecs second; the validation table (avg / max error per block) is printed;
+- Eye tracking: `et_mode` is `eyelink` on every condition row and `none` on every
+  CALIBRATION row (its tracker columns blank); one tracker-block row per exported part
+  of a condition with `edf_transfer_status = ok` and `edf_bytes` > 0, and none for
+  CALIBRATION; calibration at the first eye-tracked part of every launch; no blocking tracker call in a response window; the tracker clock runs at
+  1000 ms per GetSecs second; the validation table (avg / max error per part) is printed;
   the AOI pads are re-derived and the padded AOIs never overlap.
 - `gaze_measures.py` prints `[GAZE] PASS`: every trial found in the ASC files, and
   the ASC onset matches `et_onset_tracker_ms` within 1 ms + half the clock-pair gap.
@@ -216,32 +223,36 @@ set pixels per degree, which sizes the AOI padding; the console prints
 `screen_pixel_coords` = the window's pixel size (the `SCALED` surface), so the
 EyeLink and the AOIs share one coordinate space.
 
-**Calibration and validation.** Before the first block of every launch the
-camera-setup screen appears on the task display (task grey with the brightness
+**Calibration and validation.** Before the first eye-tracked part of every launch
+(in a full session: part 1 of the first condition, after the CALIBRATION block) a screen
+asks the participant to let the experimenter know they are ready to move to the chin rest.
+Press Enter there (nothing else continues) and the camera-setup screen appears on the task display (task grey with the brightness
 disc): Enter shows the camera image on the Display PC, C calibrates (9 points,
 HV9, spread over 0.88 × 0.92 of the screen so the top and bottom rows reach the centres of the aid
 banner and the response labels), V validates, Esc returns. Watch the bottom-row
 targets: the camera must keep the pupil and corneal reflection there
 (`BEFORE_DATA_COLLECTION.md`). Aim for a validation of **average error < 0.5° and
 maximum < 1.0°** (recommended, not enforced: the result is logged in
-`_EYETRACKING.csv` and printed by the validator). Before each later block the
-experimenter screen offers C = recalibrate or Enter = continue; a drift check at
-the dish centre follows (Esc during the drift check returns to camera setup).
+`_EYETRACKING.csv` and printed by the validator). Before each later part (after the
+BREAK screen, for part 2) the experimenter screen offers C = recalibrate or Enter =
+continue; a drift check at the dish centre follows (Esc during the drift check
+returns to camera setup).
 
-**Recording.** Each block is one EDF on the Host PC (8-character name: block letter
-+ launch time in base 36, so reruns never overwrite) and is copied at the end of the
-block to `output/results_<participant>_<timestamp>_bNN_<BLOCK>.edf`. Check that each
+**Recording.** Each part of a condition is one EDF on the Host PC (8-character name: a
+letter counting the launch's EDFs + launch time in base 36, so reruns never overwrite)
+and is copied at the end of the part to
+`output/results_<participant>_<timestamp>_bNN_<BLOCK>_P<part>.edf`. Check that each
 `_EYETRACKING.csv` row says `edf_transfer_status = ok` with non-zero `edf_bytes`. If a
 transfer fails, the EDF is still on the Host PC under `edf_host_name`: copy it with
 the Host software or Data Viewer and rename it to `edf_local_path`.
 
 **Conversion and gaze measures.** Convert each EDF with
-`edf2asc -y results_p999_..._b02_AUTOMATION1.edf` (keep the samples: do not pass `-ns`),
+`edf2asc -y results_p999_..._b02_AUTOMATION1_P1.edf` (keep the samples: do not pass `-ns`),
 then run `analysis/gaze_measures.py` (step 5).
 
 **Mac pilot without the tracker.** `run_task(pilot = TRUE, eyetracker = "simulated",
 allow_no_vsync = TRUE)` runs the whole session with a simulated tracker (no pylink
-needed) and writes a synthetic `.asc` per block; collate with `--include-pilot` and
+needed) and writes a synthetic `.asc` per part; collate with `--include-pilot` and
 validate with `--expect-pilot`. `eyetracker = "dummy"` uses pylink's dummy mode
 (no gaze data, no EDF).
 

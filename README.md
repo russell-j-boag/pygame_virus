@@ -1,34 +1,49 @@
 # pygame_virus — eye-tracking version (Semester 1 2027)
 
 Virus detection task (random-dot classification, after Bartlett & McCarley) in
-Pygame, with **EyeLink eye tracking** throughout. Participants judge whether a
+Pygame, with **EyeLink eye tracking** in the main blocks. Participants judge whether a
 sample of 3222 moving black and white dots has more BLACK (V-BLACK, one key) or
 more WHITE (V-WHITE, the other key), alone or with an automated decision aid of
 95% or 65% accuracy: the original `pygame_virus` manual / 95% aid / 65% aid
-design, in shorter blocks. It runs in parallel with the ATC eye-tracking task
+design, in 400-trial blocks with a break halfway. It runs in parallel with the ATC eye-tracking task
 (`pygame_eye_tracking`) and shares its eye-tracker interface, timing rule and
 data chain. The display is greyscale so that pupil size can be used as a measure
 of effort, and every trial records how bright its sample actually was.
 
 ## Design
 
-| Block | Trials | Aid |
-|---|---|---|
-| `CALIBRATION` | 300 | none (staircase to 80% accuracy; participants see it as "Manual block") |
-| `MANUAL` | 200 | none (aid banner masked `#####`) |
-| `AUTOMATION1` | 200 | 95% accurate |
-| `AUTOMATION2` | 200 | 65% accurate |
+| Block | Trials | Aid | Eye tracking |
+|---|---|---|---|
+| `CALIBRATION` | 300 | none (staircase to 80% accuracy; participants see it as "Manual block") | no |
+| `MANUAL` | 400 (2 parts × 200) | none (aid banner masked `#####`) | yes |
+| `AUTOMATION1` | 400 (2 parts × 200) | 95% accurate | yes |
+| `AUTOMATION2` | 400 (2 parts × 200) | 65% accurate | yes |
 
 - `CALIBRATION` always comes first. Its staircase summary (mean and SD of the
   realised dot imbalance over the last 150 trials after a 50-trial burn-in)
-  sets the difficulty of the three main blocks.
-- The main blocks follow the original allocation as a 12-row
+  sets the difficulty of the three main blocks. It is **not eye-tracked**:
+  participants do the instructions and the staircase without the chin rest, then
+  move to it for the first tracker set-up, at part 1 of the first condition. A
+  screen there asks them to let the experimenter know they are ready.
+- The main blocks (conditions) follow the original allocation as a 12-row
   `COUNTERBALANCE_TABLE`: participant 1 gets MANUAL, AUTOMATION1, AUTOMATION2,
   cycling through the 6 orders; the keys flip every 6 participants (7–12 use
-  J = V-BLACK). Participant `p` uses row `((p - 1) % 12) + 1`.
-- **Exact-count schedules** (`build_block_schedule`): half V-BLACK and half
-  V-WHITE samples per block; aid errors exact within each sample class
-  (AUTOMATION1 5 + 5 wrong, AUTOMATION2 35 + 35), then shuffled.
+  J = V-BLACK). Participant `p` uses row `((p - 1) % 12) + 1`. Orders and keys
+  apply to conditions; a condition's two parts always run back to back.
+- **Parts:** each condition runs as two consecutive 200-trial parts with a BREAK
+  screen between them. The block instructions come once, before part 1; the
+  end-of-block screen, sliders and trust questionnaire come once, after part 2.
+  The progress bar and "Samples left" count within the part. Another split is a
+  one-line change (`N_PARTS`, `PART_N_TRIALS` in `python/virus_task.py`), followed
+  by `python analysis/export_design_tables.py`; the wording of the BREAK screen and
+  of the second eye-tracking slide assumes two parts.
+- **Exact-count schedules** (`build_block_schedule`), drawn separately for each
+  part: half V-BLACK and half V-WHITE samples; aid errors exact within each sample
+  class (AUTOMATION1 5 + 5 wrong, AUTOMATION2 35 + 35), then shuffled. Counts are
+  therefore exact per condition too.
+- **Session length:** about 77 min at the median before breaks and questions,
+  about 86 min for the slowest quarter. A 90-minute slot is tight for slow
+  participants: see `BEFORE_DATA_COLLECTION.md`.
 - The dish keeps its original position but is about 5% smaller (radius 246
   base px instead of 260) so every gaze region gets the full 1° padding (see
   below); the dot count is scaled with its area to keep the original density
@@ -38,9 +53,11 @@ of effort, and every trial records how bright its sample actually was.
 - The original 10 s response deadline and block instructions; the aid shows
   its label only (transparency fixed at "none"), at sample onset.
 - Post-block sliders after every block (own accuracy; also the aid's accuracy
-  after aided blocks) and the trust questionnaire after each aided block.
+  after aided blocks) and the trust questionnaire after each aided block; for a
+  condition, after its second part.
 - `--pilot` (`run_task(pilot = TRUE)`): 40 calibration trials (burn-in 10,
-  summary over 20) and 20 per main block; files and rows carry `_PILOT`.
+  summary over 20) and 2 × 20 per condition (19/1 and 13/7 aid-correct per part);
+  files and rows carry `_PILOT`.
 
 ## Pupil-ready display
 
@@ -66,23 +83,31 @@ of effort, and every trial records how bright its sample actually was.
 
 - `--eyetracker eyelink` (default; fails loudly if the Host PC cannot be
   reached), `dummy` (pylink's dummy mode), `simulated` (no pylink; Mac pilots and
-  tests; writes a synthetic `.asc` per block) or `none`.
-- Each launch: connect, camera set-up + calibration (HV9) + validation before
-  its first block (target area widened vertically so the target rows reach the centre
+  tests; writes a synthetic `.asc` per part) or `none`.
+- Each launch connects at the start (if any of its parts is eye-tracked), so a
+  connection problem shows before the staircase. `CALIBRATION` has no EDF and no
+  tracker set-up: its rows have `et_mode = none` and the other eye-tracking
+  columns blank. The first eye-tracked part of the launch (in a full session,
+  part 1 of the first condition) starts with a screen that waits for the
+  experimenter (only Enter continues: response keys, Space and keys pressed
+  before it appeared are ignored; `run_et_experimenter_screen`), once per launch,
+  then camera set-up + calibration (HV9) +
+  validation (target area widened vertically so the target rows reach the centre
   of every AOI while staying at least 1° inside the screen edge: `calibration_area_proportion` / `validation_area_proportion`
-  0.88 × 0.92 at 1920×1080, 53 cm / 60 cm, logged per block), then before each later block an experimenter screen
-  (C = recalibrate, Enter = continue) and a drift check at the dish centre.
+  0.88 × 0.92 at 1920×1080, 53 cm / 60 cm, logged per part); every later part
+  starts with an experimenter screen (C = recalibrate, Enter = continue). Every
+  eye-tracked part then has a drift check at the dish centre.
   Calibration graphics are drawn on the task grey with the brightness disc.
-  One EDF per block (Host PC name: block letter + launch time in base 36),
-  transferred at the end of the block to `output/results_..._bNN_<BLOCK>.edf`.
-  A hard quit (Option/Alt+Q) mid-block still stops recording and transfers that
-  block's partial EDF.
+- One EDF per part (Host PC name: a letter counting the EDFs of the launch +
+  launch time in base 36, 8 characters), transferred at the end of the part to
+  `output/results_..._bNN_<BLOCK>_P<part>.edf`. A hard quit (Option/Alt+Q)
+  mid-part still stops recording and transfers that part's partial EDF.
 - Per trial (one recording): `TRIALID`, recording starts 100 ms before the
   fixation cross, `FIXATION_ONSET`, `STIM_ONSET` at the first response-eligible
   flip (`"<offset_ms> STIM_ONSET"`), `RESPONSE` / `TIMEOUT` with their own
   offsets, `FEEDBACK_ONSET`, `FEEDBACK_END` (feedback is self-paced),
   `!V IAREA` (rectangles, and an ELLIPSE for the dish), `!V TRIAL_VAR`s (block,
-  condition, reliability, aid label and correctness, response, RT, luminance,
+  part, condition, block_trial, key_black, reliability, aid label and correctness, response, RT, luminance,
   exact AOIs), `TRIAL_RESULT`; recording stops after feedback. A GetSecs ↔
   tracker-time pair per trial gives `et_onset_tracker_ms`.
 - **No blocking tracker call inside a response window** (enforced: it raises);
@@ -111,7 +136,8 @@ source("0-helpers.R")
 run_instructions()                        # instruction slides (incl. the eye-tracking slide)
 run_task(screen_width_cm = 53, view_distance_cm = 60)    # full session with the EyeLink
 run_task(pilot = TRUE, eyetracker = "simulated", allow_no_vsync = TRUE)   # Mac pilot
-run_task(block = "AUTOMATION1")           # one block (uses the latest saved calibration)
+run_task(block = "AUTOMATION1")           # one condition, both parts (uses the latest saved calibration)
+run_task(block = "AUTOMATION1", part = 2) # only its second part, e.g. to resume after a hard quit
 ```
 
 Run `0-setup_pygame.R` once to create `r-pygame` (it also installs
@@ -119,21 +145,38 @@ Run `0-setup_pygame.R` once to create `r-pygame` (it also installs
 screen width and viewing distance** in the lab: the defaults are placeholders
 (see `BEFORE_DATA_COLLECTION.md`).
 
-**Resuming after a hard quit.** Option/Alt+Q ends the launch; the block in
-progress is not exported (its partial EDF is kept). Run that block and each
-remaining block with `run_task(block = ...)`, in the participant's order: every
-launch writes its own complete files, and `collate_data.R` merges the launches
-(each block must appear once per participant).
+**Single blocks and parts.** `block` (`--block`) alone runs the whole condition,
+both parts with the break; with `part` (`--part`) only that part (main blocks
+only). Either way the block instructions come first, and the tracker is set up
+and calibrated again before the launch's first part; the end-of-block questions
+follow only if the launch includes the block's last part. `run_task(block =
+"CALIBRATION")` never connects to the tracker. `block_idx`, `global_trial` and
+the trial ids keep the participant's designed session position.
+
+**Resuming after a hard quit.** Option/Alt+Q ends the launch; the part in
+progress is not exported (its partial EDF is kept), and parts finished before it
+are kept. If the quit was in part 2, resume with `run_task(block = X, part = 2)`;
+if in part 1, run the whole block again with `run_task(block = X)`. Then run
+each remaining block with `run_task(block = ...)`, in the participant's order:
+every launch writes its own complete files, and `collate_data.R` merges the
+launches (each part must appear once per participant).
 
 ## Outputs (`output/`)
 
-Per block: `results_pNNN_<timestamp>_bNN_<BLOCK>.csv` (trials), the EDF (or
-simulated `.asc`) and the post-block files; after CALIBRATION
-`delta_pNNN_<timestamp>_b01_CALIBRATION.csv` (staircase summary). Per launch:
-the `_b00_ALL` files (trials, sliders, questionnaire), `..._EYETRACKING.csv`
-(one row per block started: EDF names and transfer status, calibration /
+Per part of a condition: `results_pNNN_<timestamp>_bNN_<BLOCK>_P<part>.csv`
+(trials) and the EDF (or simulated `.asc`) of the same name; `bNN` is the block's
+session position, the same for both parts. CALIBRATION: `..._b01_CALIBRATION.csv`
+(no EDF) and `delta_pNNN_<timestamp>_b01_CALIBRATION.csv` (staircase summary).
+Per block: the post-block files. Per launch: the `_b00_ALL` files (trials,
+sliders, questionnaire; rewritten after every part), `..._EYETRACKING.csv` (one
+row per eye-tracked part started: EDF names and transfer status, calibration /
 validation and drift-check results, tracker settings, trials recorded,
 `blocking_calls_in_window`) and `..._DISPLAY_CHECK.csv`.
+
+Trial position: `block_idx` (session position of the block: 1 = CALIBRATION,
+2–4 = the conditions), `part` (1–2; CALIBRATION 1), `trial` (within the part,
+1–200), `block_trial_idx` (within the condition, 1–400) and `global_trial` (whole
+session). `et_trialid` is `B<block_idx>P<part>T<trial>`.
 
 Trial columns added for this version: the luminance columns above,
 `fixation_onset_s`, `feedback_onset_s`, `et_mode`, `edf_file`, `et_trialid`,
@@ -156,15 +199,18 @@ column, values copied as text), `data_virus.csv` (analysis subset),
 `data_virus_postblock_all.csv`, `data_virus_sliders_all.csv`, plus
 `data_virus_calibration.csv`, `data_virus_display_checks.csv`,
 `data_virus_tracker_blocks.csv`, `input_manifest.csv` and
-`source_checksums.csv`. Real data must have `et_mode == eyelink` on every row and
-a transferred EDF for every block (`--expect-pilot` / `--allow-no-eyetracker`
-relax this for pilots and simulations).
+`source_checksums.csv`. Real data must have `et_mode == eyelink` on every
+condition row and a transferred EDF for every part of every condition, and none
+for CALIBRATION (`--expect-pilot` / `--allow-no-eyetracker` relax the tracker
+mode for pilots and simulations).
 
 `gaze_measures.py` reads ASC files: convert each EDF on the lab PC with
 `edf2asc -y <file>.edf` (EyeLink Developers Kit or Data Viewer). Measures per
 response window: first fixation latency to the aid, dwell on AID / STIM / TIMER /
 PROGRESS / RESP_D / RESP_J (ms and proportions), dwell on the label of the key
-pressed vs the other label, aid ↔ sample transitions, blinks, and mean pupil
+pressed vs the other label, dwell on the V-BLACK vs the V-WHITE label column
+(from the participant's key mapping; defined on timeouts too), aid ↔ sample
+transitions, blinks, and mean pupil
 area baseline-corrected to the last 200 ms of the fixation cross, with the
 trial's `stim_lum_diff_pct` alongside.
 
@@ -189,9 +235,9 @@ SDL_VIDEODRIVER=dummy "$PYTHON_BIN" -m unittest discover -s tests -v
 "$PYTHON_BIN" python/check_response_timing.py
 ```
 
-The tests cover schedules, counterbalancing, the staircase, AOI geometry,
-luminance, the eye-tracker interface (pylink dummy-mode tests run only where
-pylink is installed), gaze measures on synthetic ASC files, and pilot-size
+The tests cover schedules, parts, counterbalancing, the staircase, AOI geometry,
+luminance, the eye-tracker interface (including a pilot session through pylink's
+dummy mode, run only where pylink is installed), gaze measures on synthetic ASC files, and pilot-size
 simulated sessions through the whole chain, including a hard quit and resumed
 launches. `python tests/simulate_sessions.py` runs three full-length simulated
 participants (simulated tracker with clock offset and drift) and checks every
