@@ -8,6 +8,7 @@ touched (all writes go to temp dirs).
 
 import csv
 import itertools
+import math
 import os
 from pathlib import Path
 import random
@@ -260,7 +261,7 @@ class PilotAndSingleBlockTests(unittest.TestCase):
             task.parse_cli_args(["--block", "RUN01"])
         args = task.parse_cli_args([])
         self.assertEqual((args.eyetracker, args.eyelink_ip, args.screen_width_cm, args.view_distance_cm,
-                          args.show_aois), ("eyelink", "100.1.1.1", 53.0, 60.0, False))
+                          args.show_aois), ("eyelink", "100.1.1.1", 53.0, 90.0, False))
         args = task.parse_cli_args(["--eyetracker", "simulated", "--screen-width-cm", "47.6",
                                     "--view-distance-cm", "70", "--show-aois"])
         self.assertEqual((args.eyetracker, args.screen_width_cm, args.view_distance_cm, args.show_aois),
@@ -318,10 +319,10 @@ class PilotAndSingleBlockTests(unittest.TestCase):
 
 # ---------------------------------------------------------------- AOIs and eye tracking
 
-LAB_GEOMETRIES = ((53.0, 60.0), (53.0, 57.0), (53.0, 70.0), (59.8, 57.0), (47.6, 80.0))
+LAB_GEOMETRIES = ((53.0, 90.0), (53.0, 60.0), (53.0, 57.0), (53.0, 70.0), (59.8, 57.0), (47.6, 80.0))
 
 
-def setup_display(w, h, cm=53.0, dist=60.0):
+def setup_display(w, h, cm=53.0, dist=90.0):
     pygame.init()
     screen = pygame.display.set_mode((w, h))
     task.initialize_ui_metrics(screen)
@@ -356,8 +357,12 @@ class AOITests(unittest.TestCase):
                     self.assertAlmostEqual(lay["PROGRESS"][4], task.AOI_PAD_DEG * ppd)
                     self.assertAlmostEqual(lay["RESP_D"][4], lay["RESP_J"][4])
 
-    def test_placeholder_geometry_gives_every_aoi_the_full_degree(self):
-        """53 cm / 60 cm at 1920x1080 and 1280x720: every AOI keeps the full 1 deg pad; the aid banner and
+    def test_default_distance_is_the_study_distance(self):
+        self.assertEqual((task.SCREEN_WIDTH_CM_DEFAULT, task.VIEW_DISTANCE_CM_DEFAULT), (53.0, 90.0))
+        self.assertIn("view_distance_cm = 90,", (ROOT / "0-helpers.R").read_text())
+
+    def test_every_aoi_has_the_full_degree_at_the_study_distance(self):
+        """53 cm / 90 cm at 1920x1080 and 1280x720: every AOI keeps the full 1 deg pad; the aid banner and
         each response label are > 2 deg + 1 px from the dish, and the padded AOIs stay >= 1 px apart."""
         for w, h in ((1920, 1080), (1280, 720)):
             with self.subTest(res=(w, h)):
@@ -395,7 +400,7 @@ class AOITests(unittest.TestCase):
 
     def test_calibration_targets_reach_aoi_centres_inside_the_edge_margin(self):
         """Target rows reach every AOI centre, stay >= 1 deg inside the screen edge, and are the smallest such area."""
-        for w, h, cm, dist in ((1280, 720, 53.0, 60.0), (1920, 1080, 53.0, 60.0), (1512, 982, 53.0, 60.0),
+        for w, h, cm, dist in ((1280, 720, 53.0, 90.0), (1920, 1080, 53.0, 90.0), (1920, 1080, 53.0, 60.0), (1512, 982, 53.0, 60.0),
                                (2560, 1440, 59.8, 60.0), (1920, 1200, 53.0, 60.0), (1920, 1080, 47.6, 80.0)):
             with self.subTest(res=(w, h), geometry=(cm, dist)):
                 _, fonts = setup_display(w, h, cm, dist)
@@ -414,8 +419,13 @@ class AOITests(unittest.TestCase):
                 less = round(y_prop - 0.01, 2)
                 self.assertTrue(less < task.CALIBRATION_AREA_Y_DEFAULT or not reaches(less))
                 self.assertEqual(task.et_geometry()["calibration_area_proportion"], (x_prop, y_prop))
-        # at the lab placeholder the rows reach every AOI and sit more than 1 deg inside the edges
+        # at the study's 90 cm every target is within the desktop mount's trackable range (32 x 25 deg)
         _, fonts = setup_display(1920, 1080)
+        self.assertEqual(task.calibration_area_proportion(), (0.88, 0.89))
+        for half_px, p, limit in zip((960, 540), task.calibration_area_proportion(), (16.0, 12.5)):
+            self.assertLess(math.degrees(math.atan(half_px * p * 53.0 / 1920 / 90.0)), limit)
+        # at 60 cm the rows reach every AOI
+        setup_display(1920, 1080, 53.0, 60.0)
         self.assertEqual(task.calibration_area_proportion(), (0.88, 0.92))
         task.AOI_LAYOUT = None
         self.assertEqual(task.calibration_area_proportion(), (0.88, 0.83))
@@ -454,7 +464,7 @@ class AOITests(unittest.TestCase):
         f = task.aoi_result_fields()
         self.assertEqual(set(f), set(task.GEOMETRY_TRIAL_FIELDS + task.AOI_TRIAL_FIELDS))
         self.assertEqual((f["screen_width_px"], f["screen_height_px"]), (1920, 1080))
-        self.assertAlmostEqual(f["px_per_deg"], et.pixels_per_degree(1920, 53, 60), places=3)
+        self.assertAlmostEqual(f["px_per_deg"], et.pixels_per_degree(1920, 53, 90), places=3)
         self.assertEqual(f["aoi_stim_w"], f["aoi_stim_h"])
         reset_geometry()
         self.assertTrue(all(v is None for v in task.aoi_result_fields().values()))

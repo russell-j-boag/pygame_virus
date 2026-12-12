@@ -82,8 +82,9 @@ validate_part <- function(part, block) {
 # cannot. "simulated" runs without pylink or a tracker (Mac pilots; writes a
 # synthetic .asc per part), "dummy" uses pylink's dummy mode, "none" records no
 # gaze. `screen_width_cm` (visible image width) and `view_distance_cm` (eye to
-# screen at the chin rest) set pixels per degree for the AOI padding: MEASURE
-# them in the lab; the defaults (53 / 60 cm) are placeholders.
+# screen at the chin rest) set pixels per degree for the AOI padding. The study's
+# viewing distance is 90 cm (the default); the screen width default (53 cm) is a
+# placeholder. MEASURE both in the lab.
 run_task <- function(
     block            = NULL,
     part             = NULL,
@@ -92,7 +93,7 @@ run_task <- function(
     eyetracker       = "eyelink",
     eyelink_ip       = "100.1.1.1",
     screen_width_cm  = 53,
-    view_distance_cm = 60,
+    view_distance_cm = 90,
     conda_env        = "r-pygame",
     script           = "python/virus_task.py",
     extra_args       = NULL

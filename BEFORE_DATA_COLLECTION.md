@@ -9,19 +9,21 @@ These set the pixels-per-degree conversion. That conversion sizes the 1° paddin
 gaze region (aid banner, sample dish, timer, progress bar, the two response labels) and the
 minimum spacing between regions.
 
-| Value | Placeholder | Lab value |
+| Value | Task default | Lab value |
 |---|---|---|
-| Physical width of the visible screen area (cm) | 53.0 | |
-| Viewing distance, eye to screen (cm) | 60 | |
+| Physical width of the visible screen area (cm) | 53.0 (placeholder) | |
+| Viewing distance, eye to screen (cm) | 90 (decided 2026-12-12, as in the ATC task) | |
 
 - Measure the visible image area, not the outer bezel.
-- Measure the viewing distance with the chin rest in its data-collection position.
-- The layout is set for the placeholders (53 cm at 60 cm): at 1920×1080 and 1280×720 every
-  region keeps the full 1° padding (aid banner to dish 2.1°; each response label 2.5° from the
-  dish at 1920×1080). A smaller screen or a longer distance (more pixels per degree) shrinks
-  the aid-banner, dish and label padding, never below what keeps the regions apart: e.g. 53 cm
-  at 70 cm gives the aid banner and dish 0.89° and the labels 0.92°, 47.6 cm at 80 cm 0.70° and
-  0.72°. The validator prints the pads.
+- Set up the chin rest 90 cm from the screen, then measure the eye-to-screen distance.
+- The layout is set for a 53 cm wide screen at 90 cm: at 1920×1080 and 1280×720 every region
+  keeps the full 1° padding (aid banner to dish 2.1°; each response label 2.4° from the dish at
+  1920×1080). A narrower screen or a longer distance (more pixels per degree) shrinks the
+  aid-banner, dish and label padding, never below what keeps the regions apart. The validator
+  prints the pads.
+- **At 90 cm, also check** that the text is easy to read (it looks a third smaller than at 60 cm),
+  and that the camera is at a distance from the eye that its manual allows and does not cover the
+  response labels at the bottom of the screen.
 
 ## EyeLink set-up
 
@@ -44,13 +46,17 @@ minimum spacing between regions.
   centre of every gaze region, from the aid banner at the top to the response labels at the
   bottom, but keeps the rows at least 1° inside the screen edge (targets at the very edge are
   where a desktop mount loses the eye): `calibration_area_proportion` and
-  `validation_area_proportion` = 0.88 × 0.92 at 1920×1080 with the 53 cm / 60 cm placeholders
-  (EyeLink default 0.88 × 0.83), so the top and bottom rows sit about 43 px (1.1°) from the
+  `validation_area_proportion` = 0.88 × 0.89 at 1920×1080 with a 53 cm wide screen at 90 cm
+  (EyeLink default 0.88 × 0.83), so the top and bottom rows sit about 59 px (1.0°) from the
   screen edges, and the top of the aid banner and the bottom of the response labels are within
   about 0.8° of a target row. **Check on each mount that the tracker holds the pupil and the
   corneal reflection at the bottom-row targets** (and the top ones): look at the camera image
   and the validation result for those points. If it cannot, tell the developer before data
   collection; the area is logged per eye-tracked part in `_EYETRACKING.csv`.
+- **Trackable range:** SR Research's EyeLink 1000 Plus specifications list 32° × 25° for the desktop
+  mount (±16° × ±12.5° from the centre; 60° × 40° for the tower mount). Check the figure for the
+  EyeLink 1000 in its manual. On a 53 cm wide screen at 90 cm the outer targets are 14.5° to the
+  left and right and 8.4° up and down, inside that range; at 60 cm the side targets would be 21° out.
 
 ## Session length: tight for slow participants
 

@@ -2,7 +2,7 @@
 
 Virus detection task (random-dot classification, after Bartlett & McCarley) in
 Pygame, with **EyeLink eye tracking** in the main blocks. Participants judge whether a
-sample of 3222 moving black and white dots has more BLACK (V-BLACK, one key) or
+sample of 2530 moving black and white dots has more BLACK (V-BLACK, one key) or
 more WHITE (V-WHITE, the other key), alone or with an automated decision aid of
 95% or 65% accuracy: the original `pygame_virus` manual / 95% aid / 65% aid
 design, in 400-trial blocks with a break halfway. It runs in parallel with the ATC eye-tracking task
@@ -44,11 +44,12 @@ of effort, and every trial records how bright its sample actually was.
 - **Session length:** about 77 min at the median before breaks and questions,
   about 86 min for the slowest quarter. A 90-minute slot is tight for slow
   participants: see `BEFORE_DATA_COLLECTION.md`.
-- The dish keeps its original position but is about 5% smaller (radius 246
-  base px instead of 260) so every gaze region gets the full 1° padding (see
-  below); the dot count is scaled with its area to keep the original density
-  (3600 × (246/260)² = 3222.6, rounded to the nearest even number, 3222, so a
-  50/50 sample exists and the hardest sample, `DELTA_MIN` = 1/3222, differs by
+- The dish keeps its original position but is about 16% smaller (radius 218
+  base px instead of 260) so every gaze region gets the full 1° padding at the
+  90 cm viewing distance (see below); the dot count is scaled with its area to keep
+  the original density
+  (3600 × (218/260)² = 2530.9, rounded to the nearest even number, 2530, so a
+  50/50 sample exists and the hardest sample, `DELTA_MIN` = 1/2530, differs by
   two dots).
 - The original 10 s response deadline and block instructions (without the
   transparency study's slide, so they match the ATC task); the aid shows
@@ -70,13 +71,13 @@ of effort, and every trial records how bright its sample actually was.
   luminance equals the mean of 50/50 dish renders (calibrated at launch for the
   window size: grey 148 at 1920×1080). Every between-sample frame stays within
   ±2% of the mean trial-frame luminance (`tests/test_eye_tracking_display.py`;
-  observed −1.3% to +0.7% at 1920×1080).
+  observed −1.3% to +0.8% at 1920×1080).
 - **Per-trial luminance**: the sample's own luminance is measured exactly
   (pixel masks over the dish, during trial preparation) and logged:
   `stim_mean_lum`, `stim_lum_diff_pct` (dish vs the 50/50 reference),
   `screen_lum_diff_pct` (whole frame), `lum_ref_5050`, `brightness_disc_grey`.
   V-BLACK samples are darker and V-WHITE lighter than the reference: about
-  ±3% of dish luminance at the calibrated difficulty (±0.9% of the frame), up
+  ±3% of dish luminance at the calibrated difficulty (±0.7% of the frame), up
   to ±24% at the easiest allowed sample. Use `stim_lum_diff_pct` as a covariate
   in pupil analyses.
 
@@ -94,8 +95,8 @@ of effort, and every trial records how bright its sample actually was.
   before it appeared are ignored; `run_et_experimenter_screen`), once per launch
   and before the part's EDF is opened, then camera set-up + calibration (HV9) +
   validation (target area widened vertically so the target rows reach the centre
-  of every AOI while staying at least 1° inside the screen edge: `calibration_area_proportion` / `validation_area_proportion`
-  0.88 × 0.92 at 1920×1080, 53 cm / 60 cm, logged per part); every later part
+  of every AOI, or within about 0.25° of it, while staying at least 1° inside the screen edge: `calibration_area_proportion` / `validation_area_proportion`
+  0.88 × 0.89 at 1920×1080, 53 cm / 90 cm, logged per part); every later part
   starts with an experimenter screen (C = recalibrate, Enter = continue). Every
   eye-tracked part then has a drift check at the dish centre.
   Calibration graphics are drawn on the task grey with the brightness disc.
@@ -123,10 +124,10 @@ of effort, and every trial records how bright its sample actually was.
   `--screen-width-cm` / `--view-distance-cm` and the window width), or, where
   that is smaller, by the largest pad that keeps it at least 1 px from each
   neighbour padded alike (exact shapes: a padded rectangle keeps square corners),
-  so the padded AOIs never overlap. The layout is set for the placeholder
-  geometry (53 cm wide at 60 cm): at 1920×1080 the dish is 2.1° below the aid
-  banner and each label 2.5° from the dish (2.06° and 2.4° at 1280×720), so
-  every AOI keeps the full 1°. Padded boxes at the screen edge run past it (logged unclipped). Every
+  so the padded AOIs never overlap. The layout is set for the study's
+  viewing distance, 90 cm, with a 53 cm wide screen: at 1920×1080 the dish is 2.1° below
+  the aid banner and each label 2.4° from the dish, so every AOI keeps the full 1°
+  (also at 1280×720). Padded boxes at the screen edge run past it (logged unclipped). Every
   trial row logs the padded boxes and pads (`aoi_<name>_{x,y,w,h,pad}`);
   `--show-aois` outlines them (development only).
 
@@ -135,7 +136,7 @@ of effort, and every trial records how bright its sample actually was.
 ```r
 source("0-helpers.R")
 run_instructions()                        # instruction slides (incl. the eye-tracking slide)
-run_task(screen_width_cm = 53, view_distance_cm = 60)    # full session with the EyeLink
+run_task(screen_width_cm = 53, view_distance_cm = 90)    # full session with the EyeLink
 run_task(pilot = TRUE, eyetracker = "simulated", allow_no_vsync = TRUE)   # Mac pilot
 run_task(block = "AUTOMATION1")           # one condition, both parts (uses the latest saved calibration)
 run_task(block = "AUTOMATION1", part = 2) # only its second part, e.g. to resume after a hard quit

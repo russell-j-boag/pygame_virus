@@ -12,8 +12,9 @@ run_instructions()
 # The participant does the instructions and CALIBRATION without the chin rest
 # and moves to it before the first condition, when the screen asks them to let
 # the experimenter know; the experimenter presses Enter to start the camera set-up.
-# MEASURE the screen width and viewing distance in the lab and set them:
-run_task(eyetracker = "eyelink", screen_width_cm = 53, view_distance_cm = 60)
+# Set up the chin rest 90 cm from the screen. MEASURE the screen width and the
+# distance in the lab and set them here:
+run_task(eyetracker = "eyelink", screen_width_cm = 53, view_distance_cm = 90)
 
 # # Short end-to-end pilot on a Mac without the tracker (files tagged _PILOT):
 # run_task(pilot = TRUE, eyetracker = "simulated", allow_no_vsync = TRUE)

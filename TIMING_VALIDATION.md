@@ -113,7 +113,7 @@ PASS  (report: analysis_outputs/display_timing/display_win32_<UTC>.json)
 
 - `sync=vsync_verified`.
 - Late flips (intervals > 1.5 × the refresh period) occur on fewer than 1% of frames.
-- The median draw time (3222 moving dots) is under 50% of the refresh period.
+- The median draw time (2530 moving dots) is under 50% of the refresh period.
 
 Note the refresh rate. If the check FAILS, the reasons are printed. Check the
 driver vsync setting, turn off variable refresh, close other programs, and re-run.
@@ -217,7 +217,7 @@ and connect it to the Host PC with the EyeLink Ethernet cable. Check with
 
 **Screen geometry.** Measure the width of the *visible image* (not the bezel) in
 cm, and the eye-to-screen distance with the chin rest in its data-collection
-position. Pass both to `run_task(screen_width_cm = , view_distance_cm = )`. They
+position (the study uses 90 cm). Pass both to `run_task(screen_width_cm = , view_distance_cm = )`. They
 set pixels per degree, which sizes the AOI padding; the console prints
 `[GEOMETRY] ... px/deg` at launch and every row records them. The task sends
 `screen_pixel_coords` = the window's pixel size (the `SCALED` surface), so the
@@ -228,8 +228,8 @@ EyeLink and the AOIs share one coordinate space.
 asks the participant to let the experimenter know they are ready to move to the chin rest.
 Press Enter there (nothing else continues) and the camera-setup screen appears on the task display (task grey with the brightness
 disc): Enter shows the camera image on the Display PC, C calibrates (9 points,
-HV9, spread over 0.88 × 0.92 of the screen so the top and bottom rows reach the centres of the aid
-banner and the response labels), V validates, Esc returns. Watch the bottom-row
+HV9, spread over 0.88 × 0.89 of a 53 cm wide screen at 90 cm so the top and bottom rows are level
+with the aid banner and the response labels), V validates, Esc returns. Watch the bottom-row
 targets: the camera must keep the pupil and corneal reflection there
 (`BEFORE_DATA_COLLECTION.md`). Aim for a validation of **average error < 0.5° and
 maximum < 1.0°** (recommended, not enforced: the result is logged in

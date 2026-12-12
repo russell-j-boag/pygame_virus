@@ -344,27 +344,27 @@ def SP(x):  # scale padding/spacing; keeps ints
     return int(round(x * UI_SCALE))
   
 # Base geometry
-# The dish keeps the original position (DISH_CENTER_DY_BASE 20) but is about 5%
-# smaller than the original 260 so that, at the 53 cm / 60 cm placeholder
-# geometry, the aid banner and the dish are > 2 deg + 1 px apart and both AOIs
-# keep the full 1 deg pad at 1920x1080 and 1280x720 (ring y 198-942 at 1080).
-DISH_RADIUS_BASE = 246
+# The dish keeps the original position (DISH_CENTER_DY_BASE 20) but is about 16%
+# smaller than the original 260 so that, with a 53 cm wide screen at the study's
+# 90 cm, the aid banner and the response labels are > 2 deg + 1 px from the dish and
+# every AOI keeps the full 1 deg pad at 1920x1080 and 1280x720 (218 is the largest
+# radius that does; ring y 240-900 at 1080).
+DISH_RADIUS_BASE = 218
 DISH_CENTER_DY_BASE = 20   # dish centre this far below the screen centre (base px)
 
 # Response labels ("V-BLACK / Press D" left, "V-WHITE / Press J" right, or the
 # flipped meanings): two columns at the bottom of the screen, under the dish
 # and spread apart, so each is its own AOI (RESP_D / RESP_J). Each column box
 # is the widest of its possible texts, so the AOIs do not depend on the key
-# mapping. At the placeholder geometry at 1920x1080 each label's 1 deg-padded
-# box stays > 2 deg from the dish circle (RESP and STIM padded AOIs > 1 deg apart).
+# mapping.
 RESP_LABEL_BOTTOM_MARGIN_BASE = 8   # bottom of the label block above the screen bottom (base px)
 RESP_LABEL_LINE_GAP_BASE = 3        # between "V-BLACK" and "Press D" (base px)
 RESP_LABEL_INNER_X_BASE = 120       # screen centre to each column's inner edge (base px)
 DOT_RADIUS_BASE  = 3
-# The original 3600 dots scaled with the dish area (3600 x (246/260)^2 = 3222.6)
+# The original 3600 dots scaled with the dish area (3600 x (218/260)^2 = 2530.9)
 # to keep the dot density, rounded to the nearest EVEN count so a 50/50 sample
 # exists exactly and the hardest sample (DELTA_MIN = 1/N_DOTS) differs by 2 dots.
-N_DOTS = 3222
+N_DOTS = 2530
 DOT_ALPHA = 255  # 0–255 (lower = more transparent)
 
 # Fixation cross
@@ -460,12 +460,14 @@ FEEDBACK_SLOW_COLOR    = ELEMENT_COLOR
 FIXATION_DURATION_MS = 750
 
 # ---------------- Eye tracking: areas of interest (AOIs) and screen geometry ----------------
-# Placeholders: measure the lab screen's visible image width and the eye-to-
-# screen distance at the chin rest and pass them with --screen-width-cm /
-# --view-distance-cm (R: screen_width_cm / view_distance_cm). px/deg uses the
-# window surface width, which is also the EyeLink screen_pixel_coords space.
+# The study's viewing distance is 90 cm (2026-12-12, as in the ATC task): the calibration
+# targets are then within the desktop mount's trackable range (+/-16 x +/-12.5 deg). The
+# screen width is a placeholder. Measure the visible image width and the eye-to-screen
+# distance at the chin rest and pass them with --screen-width-cm / --view-distance-cm
+# (R: screen_width_cm / view_distance_cm). px/deg uses the window surface width, which is
+# also the EyeLink screen_pixel_coords space.
 SCREEN_WIDTH_CM_DEFAULT = 53.0
-VIEW_DISTANCE_CM_DEFAULT = 60.0
+VIEW_DISTANCE_CM_DEFAULT = 90.0
 SCREEN_WIDTH_CM = SCREEN_WIDTH_CM_DEFAULT
 VIEW_DISTANCE_CM = VIEW_DISTANCE_CM_DEFAULT
 # AOIs (static: nothing moves between areas during a trial): AID = the aid
@@ -1819,8 +1821,8 @@ def dish_center():
 # drawing, so dot overlap is included.
 #
 # Each trial also logs the luminance of its own sample at onset: V-BLACK
-# samples are darker than V-WHITE ones (about +/-24% of the dish, +/-6% of the
-# whole screen, at the largest delta 0.25; about +/-1% of the screen at a
+# samples are darker than V-WHITE ones (about +/-24% of the dish, +/-5% of the
+# whole screen, at the largest delta 0.25; about +/-0.7% of the screen at a
 # typical calibrated delta of 0.03). Analyses of pupil size should control for
 # stim_mean_lum / screen_lum_diff_pct.
 
@@ -3831,7 +3833,8 @@ ET_OPERATOR_LINES = (
     "Eye tracker check",
     "",
     "Experimenter: press C to recalibrate,",
-    "or ENTER to continue to the drift check.",
+    "or ENTER to continue",
+    "to the drift check.",
 )
 
 
