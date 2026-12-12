@@ -393,10 +393,19 @@ class InstructionSlideTests(unittest.TestCase):
                                  if tuple(screen.get_at((x, y)))[:3] != task.BG)
                     self.assertLess(lowest, button_top - S(10))
 
-    def test_eye_tracking_slide_describes_the_dots(self):
-        body = next(s["body"] for s in instructions.SLIDES if s.get("title") == "EYE TRACKING")
-        self.assertIn("a series of dots before the first block (and sometimes between blocks), and a single dot "
-                      "before every block. Look at the centre of each dot until it moves or disappears.", body)
+    def test_eye_tracking_slides_describe_the_dots(self):
+        """Two EYE TRACKING slides, as in the ATC task: set-up first, then the calibration and drift-check dots."""
+        idx = [i for i, s in enumerate(instructions.SLIDES) if s.get("title") == "EYE TRACKING"]
+        self.assertEqual(len(idx), 2)
+        self.assertEqual(idx[1], idx[0] + 1)
+        first, second = (instructions.SLIDES[i]["body"] for i in idx)
+        self.assertIn("a small camera below the display", first)
+        self.assertIn("'Press any key to continue' is showing.", first)
+        self.assertIn("Before the first block, and sometimes between blocks, you will see a series of dots. Look at "
+                      "the centre of each dot until it moves.", second)
+        self.assertIn("Before every block you will also see a single dot. Look at it until it disappears.", second)
+        self.assertIn("The experimenter will check the camera between blocks.", second)
+        self.assertNotIn("calibrat", (first + second).lower())
 
     def test_no_transparency_level_slides(self):
         callouts = {s.get("callout") for s in instructions.SLIDES}

@@ -37,7 +37,7 @@ minimum spacing between regions.
 - On an EyeLink 1000, 1000 Hz is available for one eye. Binocular recording at 1000 Hz needs
   the 2000 Hz camera upgrade; without it binocular runs at up to 500 Hz. The remote option
   also runs at up to 500 Hz.
-- Instruction slide 2 says the camera is "below the display". That is right for the desktop
+- Instruction slide 2 (the first of the two EYE TRACKING slides) says the camera is "below the display". That is right for the desktop
   mount; change the wording if a station uses the tower mount.
 - Validation recommendation (logged, not enforced): average error < 0.5°, maximum < 1.0°.
 - **Calibration area:** the task widens the target area vertically so the target rows reach the
