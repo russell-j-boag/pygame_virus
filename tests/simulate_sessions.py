@@ -2,13 +2,17 @@
 
 Each participant runs complete launches of ``run_experiment`` (CALIBRATION,
 then MANUAL, AUTOMATION1 (95% aid) and AUTOMATION2 (65% aid) in the
-participant's counterbalanced order) under the SDL dummy driver at 1920x1080.
+participant's counterbalanced order, each condition as two consecutive parts
+with a break between them) under the SDL dummy driver at 1920x1080.
 The native keyboard, pygame clock and display are replaced by VsyncFakeTiming
 (tests/fake_timing.py): frames are locked to a simulated 60 Hz vblank and key
 events carry their own timestamps on the RT clock. The ``simulated`` eye
 tracker (python/eyetracker.py) runs on its own clock (GetSecs*1000 + an offset
 + 35 ppm drift; each message costs 0.2 ms of fake time) and writes a synthetic
-EyeLink ASC file per block, plus the true gaze measures of every trial.
+EyeLink ASC file per eye-tracked part, plus the true gaze measures of every
+trial. CALIBRATION is not eye-tracked: its rows must say et_mode = none with
+blank tracker columns, and no tracker call may happen until part 1 of the first
+condition, which opens the first EDF and runs the first calibration.
 Real dots, staircase, schedules, luminance measurement, AOIs and CSV writers
 run unchanged; only participant-facing waits are auto-answered.
 
@@ -20,15 +24,18 @@ RT = 0.25 s + lognormal (median ~1.05 s).
 
 Edge cases are injected at fixed rates (EDGE_RATES, at least MIN_PER_LABEL
 each per participant) and logged in ground_truth.csv. The last participant is
-hard-quit (Alt+Q) in trial 4 of their third block and resumed with one
-``--block`` launch per remaining block, as the lab would; the quit block's
-partial EDF is still closed and transferred.
+hard-quit (Alt+Q) in trial 4 of the third part of their session (part 2 of their
+first condition) and resumed as the lab would: ``--block <condition> --part 2``
+for the quit part, then one ``--block`` launch per remaining condition (both
+parts); the quit part's partial EDF is still closed and transferred.
 
 Checks: every output row vs ground truth (|diff| < 1e-9 s); tracker messages
 (STIM_ONSET, RESPONSE / TIMEOUT, FIXATION_ONSET, FEEDBACK_ONSET: message time
 - offset recovers the true event time on the tracker clock within 1 ms;
 et_onset_tracker_ms within 0.1 ms; one message per response window);
-placement (no blocking tracker call overlaps any response window); then
+placement (no blocking tracker call overlaps any response window); tracker
+set-up (no tracker call during CALIBRATION, the first calibration at part 1 of
+the first condition, one EDF per tracked part); then
 collate_data.R -> tests/validate_collated_data.R ->
 analysis/prepare_dmc_trials.py -> analysis/check_dmc_input.R ->
 analysis/check_linear_models.R -> analysis/gaze_measures.py on the ASC files vs
@@ -77,7 +84,7 @@ DRAW_S = 0.004
 # Participants 1, 9, 12: counterbalance rows 1 / 9 / 12 = orders M-A1-A2 / A1-M-A2 / A2-A1-M,
 # standard / flipped / flipped keys.
 DEFAULT_PARTICIPANTS = (1, 9, 12)
-ABORT_POSITION, ABORT_TRIAL = 3, 4        # last participant: quit in trial 4 of their third block
+ABORT_POSITION, ABORT_TRIAL = 3, 4        # last participant: quit in trial 4 of session part 3 (condition 1, part 2)
 RT_SHIFT_S, RT_SCALE_S, RT_SIGMA = 0.25, 0.80, 0.45
 RT_MAX_S = 6.0
 P_FOLLOW = {0.95: .85, 0.65: .55}         # P(follow the aid) by aid reliability
@@ -95,7 +102,8 @@ TRACKER_DRIFT_PPM = 35.0
 TRACKER_SEND_LATENCY_S = 0.0002
 MSG_TOL_MS = 1.0
 GT_FIELDS = (
-    "participant_id", "launch", "run_timestamp", "block", "trial", "global_trial", "edge_case",
+    "participant_id", "launch", "run_timestamp", "block", "block_idx", "part", "trial", "block_trial_idx",
+    "global_trial", "tracked", "edge_case",
     "stimulus", "delta", "aid_label", "reliability", "followed_aid", "chosen", "planned_key",
     "planned_key_timestamp_s", "planned_rt_s", "expected_onset_s", "expected_rt_s", "expected_response",
     "expected_correct", "expected_n_ignored", "stall_s", "n_flips", "expected_n_late_flips",
@@ -105,7 +113,8 @@ GT_FIELDS = (
 GAZE_TRUTH_FIELDS = ("participant_id", "edf_file", "et_trialid", "block", "onset_ms", "end_ms",
                      "first_fix_latency_aid_ms", "dwell_aid_ms", "dwell_stim_ms", "dwell_timer_ms",
                      "dwell_progress_ms", "dwell_resp_d_ms", "dwell_resp_j_ms", "dwell_resp_chosen_ms",
-                     "dwell_resp_other_ms", "n_transitions_aid_stim", "n_blinks", "pupil_baseline", "pupil_mean")
+                     "dwell_resp_other_ms", "dwell_resp_black_ms", "dwell_resp_white_ms",
+                     "n_transitions_aid_stim", "n_blinks", "pupil_baseline", "pupil_mean")
 
 
 @dataclasses.dataclass
@@ -155,6 +164,7 @@ class SessionSimulator:
         self.gt = []
         self.ctx = {}
         self.trackers = {}          # launch -> SimulatedTracker
+        self.screens = []           # (launch, "break", block and part of the trial before it, time)
         self.launch = None
         self.abort_pending = None
         self.aborted = False
@@ -192,7 +202,7 @@ class SessionSimulator:
             block_cfg = args[6]
             self.ctx = {"global_trial": args[10], "run_timestamp": args[11],
                         "et_trialid": (kw.get("et_context") or {}).get("trialid", "")}
-            if self.abort_pending == (block_cfg["SESSION_IDX"], args[9]):
+            if self.abort_pending == (block_cfg["SESSION_IDX"], block_cfg["PART"], args[9]):
                 self.ctx["abort"] = True
             row = original(*args, **kw)
             self.finish_trial(row)
@@ -273,7 +283,9 @@ class SessionSimulator:
             response = "TIMEOUT" if rt >= deadline else chosen
         c["gt"] = dict(
             participant_id=self.p.pid, launch=self.launch, run_timestamp=c["run_timestamp"], block=cfg["name"],
-            trial=c["trial"], global_trial=c["global_trial"], edge_case=label,
+            block_idx=cfg["SESSION_IDX"], part=cfg["PART"], trial=c["trial"],
+            block_trial_idx=cfg["PART_TRIAL_OFFSET"] + c["trial"], global_trial=c["global_trial"],
+            tracked=task.block_is_eye_tracked(cfg["name"]), edge_case=label,
             stimulus=c["stimulus"], delta=c["delta"], aid_label=c["aid_label"] or "",
             reliability="" if reliability is None else reliability,
             followed_aid="" if followed is None else followed, chosen=chosen,
@@ -304,7 +316,11 @@ class SessionSimulator:
 
     # ---- launches --------------------------------------------------------------------------
     def run_launch(self, argv, run_ts, launch, abort=None):
+        """abort = (position among the session's parts, trial): hard-quit before that trial's onset."""
         self.launch = launch
+        if abort is not None:
+            quit_part = self.blocks[abort[0] - 1]
+            abort = (quit_part["SESSION_IDX"], quit_part["PART"], abort[1])
         self.abort_pending = abort
         self.aborted = False
         args = task.parse_cli_args(argv + ["--eyetracker", "simulated"])
@@ -315,6 +331,14 @@ class SessionSimulator:
             t.t += seconds
 
         def intro_wait(*a, **k):
+            advance(1.0)
+
+        def note_screen(kind):
+            last = self.gt[-1] if self.gt else {}
+            self.screens.append((launch, kind, last.get("block"), last.get("part"), t.now()))
+
+        def break_screen(*a, **k):
+            note_screen("break")
             advance(1.0)
 
         tracker = et.SimulatedTracker(
@@ -343,6 +367,7 @@ class SessionSimulator:
                     ("run_participant_number_screen", lambda *a: {"participant": self.p.pid}),
                     ("run_instructions", intro_wait),
                     ("run_block_instructions", intro_wait),
+                    ("show_break_screen", break_screen),
                     ("wait_for_keypress", intro_wait),
                     ("press_any_key_screen", intro_wait),
                     ("show_block_complete_screen", lambda *a, **k: advance(1.0)),
@@ -363,10 +388,26 @@ class SessionSimulator:
         if abort is not None:
             if not self.aborted:
                 raise RuntimeError("Abort was not triggered")
-            abort_block = next(b["name"] for b in self.blocks if b["SESSION_IDX"] == abort[0])
             for g in self.gt[first_gt:]:
-                if g["block"] == abort_block:
-                    g["exported"] = False                # partial block: not in the exports
+                if (g["block_idx"], g["part"]) == abort[:2]:
+                    g["exported"] = False                # partial part: not in the exports
+
+
+def resume_launches(parts, abort_position):
+    """The lab's resume after a hard quit in session part ``abort_position`` (1-based position among the
+    session's parts): the quit condition again (whole, or from the quit part on with --part), then every
+    later condition with one --block launch."""
+    quit_part = parts[abort_position - 1]
+    out = []
+    if quit_part["PART"] == 1:
+        out.append((["--block", quit_part["name"]], f"resumed_{quit_part['name']}"))
+    else:
+        for p in range(quit_part["PART"], quit_part["N_PARTS"] + 1):
+            out.append((["--block", quit_part["name"], "--part", str(p)], f"resumed_{quit_part['name']}_part{p}"))
+    later = [b["name"] for b in parts[abort_position:] if b["name"] != quit_part["name"]]
+    for name in dict.fromkeys(later):
+        out.append((["--block", name], f"resumed_{name}"))
+    return out
 
 
 def run_participant(pid, outdir, pilot, seed, abort, render):
@@ -376,8 +417,8 @@ def run_participant(pid, outdir, pilot, seed, abort, render):
     t0 = time.perf_counter()
     if abort:
         sim.run_launch(suffix, f"20270301_{pid:02d}0000", "first", abort=(ABORT_POSITION, ABORT_TRIAL))
-        for i, b in enumerate(sim.blocks[ABORT_POSITION - 1:]):
-            sim.run_launch(suffix + ["--block", b["name"]], f"20270301_{pid:02d}{3 + i}000", f"resumed_{b['name']}")
+        for i, (argv, name) in enumerate(resume_launches(sim.blocks, ABORT_POSITION)):
+            sim.run_launch(suffix + argv, f"20270301_{pid:02d}{3 + i}000", name)
     else:
         sim.run_launch(suffix, f"20270301_{pid:02d}0000", "only")
     return sim, time.perf_counter() - t0
@@ -397,14 +438,14 @@ def output_rows(outdir):
     rows = {}
     for path in sorted((Path(outdir) / "output").glob("results_p*_b00_ALL.csv")):
         for r in read_csv(path):
-            rows[(int(r["participant_id"]), r["run_timestamp"], r["block"], int(r["trial"]))] = r
+            rows[(int(r["participant_id"]), r["run_timestamp"], r["block"], int(r["part"]), int(r["trial"]))] = r
     return rows
 
 
 GT_FLOATS = ("delta", "planned_key_timestamp_s", "planned_rt_s", "expected_onset_s", "expected_rt_s", "stall_s",
              "expected_max_flip_interval_s", "fixation_onset_s", "feedback_onset_s")
-GT_INTS = ("participant_id", "trial", "global_trial", "expected_n_ignored", "n_flips", "expected_n_late_flips",
-           "n_motion_steps")
+GT_INTS = ("participant_id", "block_idx", "part", "trial", "block_trial_idx", "global_trial", "expected_n_ignored",
+           "n_flips", "expected_n_late_flips", "n_motion_steps")
 
 
 def load_ground_truth(path):
@@ -417,13 +458,14 @@ def load_ground_truth(path):
         for k in GT_INTS:
             g[k] = int(r[k])
         g["exported"] = r["exported"] == "True"
+        g["tracked"] = r["tracked"] == "True"
         g["expected_correct"] = r["expected_correct"] == "True"
         out.append(g)
     return out
 
 
 def compare(gts, rows):
-    """Every ground-truth trial vs the exported rows {(pid, run_timestamp, block, trial): row}."""
+    """Every ground-truth trial vs the exported rows {(pid, run_timestamp, block, part, trial): row}."""
     problems = []
     checked = Counter()
     seen = set()
@@ -431,11 +473,12 @@ def compare(gts, rows):
 
     def bad(g, msg):
         if len(problems) < 50:
-            problems.append(f"p{g['participant_id']} {g['block']} t{g['trial']} ({g['edge_case']}): {msg}")
+            problems.append(f"p{g['participant_id']} {g['block']} part {g['part']} t{g['trial']} "
+                            f"({g['edge_case']}): {msg}")
         checked["mismatches"] += 1
 
     for g in gts:
-        key = (g["participant_id"], g["run_timestamp"], g["block"], g["trial"])
+        key = (g["participant_id"], g["run_timestamp"], g["block"], g["part"], g["trial"])
         r = rows.get(key)
         if not g["exported"]:
             if r is not None:
@@ -492,9 +535,24 @@ def compare(gts, rows):
         if g["edge_case"] == "deadline_minus_eps":
             checked["deadline_eps_retrieved_after_deadline"] += int(
                 num(r["response_readout_delay_s"]) + rt_s >= float(r["trial_deadline_s"]))
-        # eye tracking and display columns
-        if r["et_mode"] != "simulated" or r["et_trialid"] != g["et_trialid"] or not r["edf_file"].endswith(".asc"):
-            bad(g, f"eye-tracking columns {r['et_mode']} {r['et_trialid']} {r['edf_file']}")
+        if (int(r["block_idx"]), int(r["block_trial_idx"]), int(r["global_trial"])) != \
+                (g["block_idx"], g["block_trial_idx"], g["global_trial"]):
+            bad(g, f"part indices block_idx {r['block_idx']} block_trial_idx {r['block_trial_idx']} "
+                   f"global_trial {r['global_trial']}")
+        # eye tracking and display columns: the conditions are tracked, CALIBRATION is not (et_mode none)
+        if g["tracked"]:
+            checked["tracked_rows"] += 1
+            if r["et_mode"] != "simulated" or r["et_trialid"] != g["et_trialid"] or \
+                    not r["edf_file"].endswith(f"_b{g['block_idx']:02d}_{g['block']}_P{g['part']}.asc") or \
+                    g["et_trialid"] != f"B{g['block_idx']}P{g['part']}T{g['trial']}":
+                bad(g, f"eye-tracking columns {r['et_mode']} {r['et_trialid']} {r['edf_file']}")
+        else:
+            checked["untracked_rows"] += 1
+            blank = ("edf_file", "et_trialid", "et_clock_getsecs_s", "et_clock_tracker_ms", "et_clock_gap_ms",
+                     "et_onset_tracker_ms", "et_msg_max_send_ms", "et_n_msgs_in_window")
+            if r["et_mode"] != "none" or any(r[k] != "" for k in blank):
+                bad(g, f"CALIBRATION row not marked untracked: {r['et_mode']} {r['edf_file']!r} "
+                       f"{r['et_trialid']!r} {r['et_n_msgs_in_window']!r}")
         if abs(num(r["fixation_onset_s"]) - g["fixation_onset_s"]) >= TOL or \
                 abs(num(r["feedback_onset_s"]) - g["feedback_onset_s"]) >= TOL:
             bad(g, "fixation / feedback onset")
@@ -544,6 +602,8 @@ def check_tracker_messages(sim):
         msgs = trial_messages(tracker)
         seen = Counter()
         for g in gts:
+            if not g["tracked"]:
+                continue                                  # CALIBRATION: nothing sent to the tracker
             tid = g["et_trialid"]
             occurrences = msgs.get(tid, [])
             if seen[tid] >= len(occurrences):
@@ -571,7 +631,7 @@ def check_tracker_messages(sim):
                 n[word] += 1
                 if abs(err) >= MSG_TOL_MS + abs(offset_ms) * TRACKER_DRIFT_PPM * 1e-6:
                     failures.append(f"{launch} {tid} {word}: {err:+.3f} ms")
-            r = rows[(g["participant_id"], g["run_timestamp"], g["block"], g["trial"])]
+            r = rows[(g["participant_id"], g["run_timestamp"], g["block"], g["part"], g["trial"])]
             onset_ms = num(r["et_onset_tracker_ms"])
             err = None if onset_ms is None else onset_ms - tracker.tracker_ms_at(g["expected_onset_s"])
             worst["et_onset_tracker_ms"] = max(worst["et_onset_tracker_ms"], abs(err) if err is not None else 1e9)
@@ -614,6 +674,47 @@ def check_placement(sim):
     return bad, out
 
 
+def check_tracker_setup(sim):
+    """CALIBRATION is not eye-tracked and every condition part is: no tracker call between the first and the
+    last CALIBRATION trial; the launch's first calibration opens the first tracked part (part 1 of the first
+    condition in a full session); one EDF per tracked part, with unique Host PC names; and the BREAK screen once between the two parts of each condition
+    run within one launch."""
+    bad, stats = [], {}
+    for launch, tracker in sim.trackers.items():
+        gts = [g for g in sim.gt if g["launch"] == launch]
+        calls = sorted(tracker.blocking_log, key=lambda c: c[1])
+        cal = [g for g in gts if not g["tracked"]]
+        tracked_parts = list(dict.fromkeys((g["block"], g["part"], g["block_idx"]) for g in gts if g["tracked"]))
+        if cal:
+            lo, hi = cal[0]["fixation_onset_s"], cal[-1]["feedback_onset_s"]
+            during = [c for c in calls if c[1] < hi and c[2] > lo]
+            if during:
+                bad.append(f"{launch}: tracker call(s) during CALIBRATION: {[c[0] for c in during][:5]}")
+            if any(line.startswith("TRIALID B1P") for _, line in tracker.messages):
+                bad.append(f"{launch}: CALIBRATION trials sent to the tracker")
+        names = [c[0] for c in calls if c[0] != "open_session"]
+        first_tracked = next((g for g in gts if g["tracked"]), None)
+        if first_tracked is not None:
+            if names[:2] != ["open_block_file", "calibrate"]:
+                bad.append(f"{launch}: first tracker calls {names[:3]}, expected open_block_file + calibrate")
+            first_cal = next(c for c in calls if c[0] == "calibrate")
+            if cal and first_cal[1] < cal[-1]["feedback_onset_s"]:
+                bad.append(f"{launch}: calibration before the end of CALIBRATION")
+            if first_cal[2] > first_tracked["fixation_onset_s"]:
+                bad.append(f"{launch}: first calibration after the first tracked trial")
+        n_open = names.count("open_block_file")
+        if n_open != len(tracked_parts):
+            bad.append(f"{launch}: {n_open} EDFs opened for {len(tracked_parts)} tracked parts")
+        breaks = [x for x in sim.screens if x[:2] == (launch, "break")]
+        both = [b for b, p, _ in tracked_parts if p == 2 and (b, 1) in {(b2, p2) for b2, p2, _ in tracked_parts}]
+        if [(x[2], x[3]) for x in breaks] != [(b, 1) for b in both]:
+            bad.append(f"{launch}: BREAK screens {breaks} (expected after part 1 of {both})")
+        stats[launch] = dict(calibration_trials=len(cal), tracked_parts=len(tracked_parts), edfs_opened=n_open,
+                             calibrations=names.count("calibrate"), breaks=len(breaks),
+                             first_calls=names[:2])
+    return bad, stats
+
+
 def write_ground_truth(sims, outdir):
     path = Path(outdir) / "ground_truth.csv"
     with path.open("w", newline="") as f:
@@ -644,7 +745,7 @@ def run_step(name, cmd, cwd=ROOT, timeout=1800):
     proc = subprocess.run([str(c) for c in cmd], cwd=cwd, capture_output=True, text=True, timeout=timeout)
     out = (proc.stdout + proc.stderr).strip()
     return {"step": name, "command": " ".join(str(c) for c in cmd), "returncode": proc.returncode,
-            "seconds": round(time.perf_counter() - t0, 2), "output_tail": out[-6000:]}
+            "seconds": round(time.perf_counter() - t0, 2), "output_tail": out[-20000:]}
 
 
 def simulate(participants=DEFAULT_PARTICIPANTS, outdir="analysis_outputs/simulation", pilot=False, seed=2027,
@@ -667,7 +768,7 @@ def simulate(participants=DEFAULT_PARTICIPANTS, outdir="analysis_outputs/simulat
     gt_path = write_ground_truth(sims, outdir)
     gaze_path = write_gaze_truth(sims, outdir)
     problems, checked, lum_summary = compare([g for s in sims for g in s.gt], output_rows(outdir))
-    msg_failures, msg_stats, placement = [], {}, {}
+    msg_failures, msg_stats, placement, setup = [], {}, {}, {}
     for sim in sims:
         mf, ms = check_tracker_messages(sim)
         msg_failures += [f"p{sim.p.pid} {x}" for x in mf]
@@ -679,6 +780,10 @@ def simulate(participants=DEFAULT_PARTICIPANTS, outdir="analysis_outputs/simulat
         problems += [f"p{sim.p.pid} placement: {x}" for x in pb[:20]]
         for launch, st in pstats.items():
             placement[f"p{sim.p.pid}:{launch}"] = st
+        sb, sstats = check_tracker_setup(sim)
+        problems += [f"p{sim.p.pid} tracker set-up: {x}" for x in sb[:20]]
+        for launch, st in sstats.items():
+            setup[f"p{sim.p.pid}:{launch}"] = st
     problems += msg_failures[:30]
 
     rscript = shutil.which("Rscript")
@@ -723,6 +828,7 @@ def simulate(participants=DEFAULT_PARTICIPANTS, outdir="analysis_outputs/simulat
         "stim_lum_diff_pct_by_stimulus": lum_summary,
         "tracker_messages": dict(failures=len(msg_failures), tolerance_ms=MSG_TOL_MS, by_event=msg_stats),
         "placement": placement,
+        "tracker_setup": setup,
         "problems": problems,
         "participant_parameters": [
             {"pid": s.p.pid, "alpha": s.p.alpha, "beta": s.p.beta, "lapse": s.p.lapse} for s in sims],
@@ -749,6 +855,10 @@ def print_summary(report):
     for name, p in report["placement"].items():
         print(f"[PLACEMENT] {name}: {p['n_blocking_calls']} blocking calls, {p['n_windows']} windows, "
               f"{p['violations']} violations, min clearance {p['min_clearance_ms']} ms")
+    for name, p in report["tracker_setup"].items():
+        print(f"[SET-UP] {name}: {p['calibration_trials']} untracked CALIBRATION trials, {p['tracked_parts']} "
+              f"tracked parts, {p['edfs_opened']} EDFs, {p['calibrations']} calibration(s), {p['breaks']} break(s); "
+              f"first calls {p['first_calls']}")
     for s in report["steps"]:
         print(f"  [{'PASS' if s['returncode'] == 0 else 'FAIL'}] {s['step']} ({s['seconds']} s)")
         if s["returncode"] != 0:

@@ -2,16 +2,20 @@
 """Freeze collated virus eye-tracking trials as a DMC2 input snapshot.
 
 Mirrors aid_reliance_2026_awrl_lba/scripts/prepare_virus_atc.py (virus branch)
-and the ATC eye-tracking task's analysis/prepare_dmc_trials.py, with 200-trial
-blocks: source files are read-only, rows are asserted against the task
-contract, and the snapshot is written atomically to <out>/<snapshot_id>/ with
-trials.csv, participants.csv, observation_audit.csv and manifest.json (sha256 of
-inputs and outputs, row counts, strength scaling).
+and the ATC eye-tracking task's analysis/prepare_dmc_trials.py, with 400-trial
+blocks run as two consecutive 200-trial parts: source files are read-only, rows
+are asserted against the task contract, and the snapshot is written atomically
+to <out>/<snapshot_id>/ with trials.csv, participants.csv, observation_audit.csv
+and manifest.json (sha256 of inputs and outputs, row counts, strength scaling,
+parts).
 
 Modelled trials are MANUAL, AUTOMATION1 and AUTOMATION2 (CALIBRATION is
-excluded). Coding, as prepare_virus_atc.py:
+excluded). A block's parts are one DMC task block: its parts must be present,
+back to back and in order. Coding, as prepare_virus_atc.py:
   subjects       virus_%03d (source participant id); trials 1..N per subject (presented order)
-  task_block     1-3 (position of the block); block_trial 1..200
+  task_block     1-3 (position of the block); block_trial 1..400 over the block's parts
+                 (the task's block_trial_idx)
+  part           1..2 within the block; part_trial 1..200 within the part (the task's trial)
   phase          manual / high (aid_accuracy_setting .95) / low (.65)
   reliability    .95 / .65, NA on MANUAL; reliability_x +.5 / -.5, 0 on MANUAL
   S / R / Aid    BLACK / WHITE (R empty on timeout; Aid NONE on MANUAL)
@@ -23,8 +27,8 @@ excluded). Coding, as prepare_virus_atc.py:
   objective_aid_correct  NA on MANUAL; aid_error 0
 plus the eye-tracking keys (et_trialid, edf_file) so gaze measures can be joined,
 and stim_lum_diff_pct (the sample's luminance vs the 50/50 reference) for pupil analyses.
-A session resumed over several launches (--block) is one subject; its launches
-are listed in run_timestamps.
+A session resumed over several launches (--block [--part]) is one subject; its
+launches are listed in run_timestamps.
 
 Usage:
   python analysis/prepare_dmc_trials.py --data data [--out analysis_outputs/dmc] [--include-pilot]
@@ -86,7 +90,9 @@ def prepare(data_dir, output, include_pilot=False):
         assert pilots == {"0"}, "pilot rows present; pass --include-pilot to prepare a pilot snapshot"
     assert pilots in ({"0"}, {"1"}), "mixed pilot and real sessions"
     size = "pilot" if pilots == {"1"} else "full"
-    n_block = DESIGN["n_trials"][size]
+    n_block = DESIGN["n_trials"][size]          # per block (all parts)
+    n_parts = DESIGN["n_parts"]
+    part_n = DESIGN["part_n_trials"][size]
     main_blocks = DESIGN["main_blocks"]
     acc_by_block = DESIGN["aid_accuracy_by_block"]
     manual_block = DESIGN["manual_block"]
@@ -111,16 +117,28 @@ def prepare(data_dir, output, include_pilot=False):
         order = list(dict.fromkeys(r["block"] for r in rr))
         assert sorted(order) == sorted(main_blocks), f"participant {pid}: main blocks {order}"
         assert "|".join(order) == rr[0]["block_order"], f"participant {pid}: block order differs from allocation"
-        for b in order:
-            assert len({r["run_timestamp"] for r in rr if r["block"] == b}) == 1, f"participant {pid} {b}: launches"
+        onsets = [(r["run_timestamp"], float(r["stimulus_onset_s"])) for r in rr]
+        assert all(b[1] > a[1] for a, b in zip(onsets, onsets[1:]) if a[0] == b[0]), \
+            f"participant {pid}: trials not in presented order within a launch"
+        runs = list(dict.fromkeys((r["block"], int(r["part"])) for r in rr))
+        assert runs == [(b, k) for b in order for k in range(1, int(n_parts[b]) + 1)], \
+            f"participant {pid}: parts not consecutive and in order: {runs}"
+        for b, k in runs:
+            assert len({r["run_timestamp"] for r in rr if (r["block"], int(r["part"])) == (b, k)}) == 1, \
+                f"participant {pid} {b} part {k}: launches"
+            assert len({r["block_idx"] for r in rr if r["block"] == b}) == 1, f"participant {pid} {b}: block_idx"
         n_sub = len(rr)
         position = {b: i + 1 for i, b in enumerate(order)}
-        seen = Counter()
+        seen, seen_part = Counter(), Counter()
         for t, r in enumerate(rr, 1):
-            block = r["block"]
+            block, part = r["block"], int(r["part"])
             seen[block] += 1
+            seen_part[(block, part)] += 1
             bt = seen[block]
-            assert int(r["trial"]) == bt, f"participant {pid} {block}: trial not contiguous"
+            assert int(r["trial"]) == seen_part[(block, part)], \
+                f"participant {pid} {block} part {part}: trial not contiguous"
+            assert int(r["block_trial_idx"]) == bt == (part - 1) * int(part_n[block]) + int(r["trial"]), \
+                f"participant {pid} {block} part {part}: block_trial_idx"
             aided = block != manual_block
             rel = float(r["aid_accuracy_setting"]) if aided else None
             assert not aided or rel == float(acc_by_block[block]), f"participant {pid} {block}: reliability {rel}"
@@ -149,7 +167,8 @@ def prepare(data_dir, output, include_pilot=False):
             physical = strength(r)
             rows.append(dict(
                 subjects=subject, source_participant_id=pid, run_timestamp=r["run_timestamp"], task="virus",
-                trials=t, task_block=position[block], block_trial=bt, block=block, phase=phase,
+                trials=t, task_block=position[block], block_trial=bt, part=part, part_trial=int(r["trial"]),
+                block=block, phase=phase,
                 reliability=rel if aided else "NA", reliability_x=(.5 if rel == .95 else -.5) if aided else 0,
                 S=stimulus, Aid=aid, R=response, rt="Inf" if timeout else rt, raw_rt=r["rt_s"],
                 source_stimulus=r["stimulus"], source_response=r["response"], source_aid=r["aid_label"],
@@ -166,6 +185,9 @@ def prepare(data_dir, output, include_pilot=False):
                 et_mode=r["et_mode"], et_trialid=r["et_trialid"], edf_file=r["edf_file"],
             ))
         for b in order:
+            for k in range(1, int(n_parts[b]) + 1):
+                assert seen_part[(b, k)] == part_n[b], \
+                    f"participant {pid} {b} part {k}: {seen_part[(b, k)]} of {part_n[b]} trials"
             assert seen[b] == n_block[b], f"participant {pid} {b}: {seen[b]} of {n_block[b]} trials"
         sub_rows = rows[-n_sub:]
         phases = ["manual" if b == manual_block else ("high" if float(acc_by_block[b]) == .95 else "low")
@@ -192,6 +214,9 @@ def prepare(data_dir, output, include_pilot=False):
         pilot_included=size == "pilot", participants=len(ledger), trials=len(rows), timeouts=n_timeouts,
         masked_observations=n_masked, scaling={"virus": scaling},
         modelled_blocks=main_blocks, excluded_blocks=[DESIGN["calibration_block"]],
+        parts={"n_parts": {b: int(n_parts[b]) for b in main_blocks},
+               "part_n_trials": {b: int(part_n[b]) for b in main_blocks},
+               "block_trial": "position in the task block over its parts (1..n_parts x part_n_trials)"},
         response_labels={"BLACK": "BLACK", "WHITE": "WHITE"},
         reliability_coding={"high": 0.95, "low": 0.65, "reliability_x": {"high": 0.5, "low": -0.5, "manual": 0}},
         observation_policy=dict(deadline_s=DEADLINE_S, rt_min_s=RT_MIN_S, slow_tail_censoring=False,

@@ -3,22 +3,31 @@
 # Usage:
 #   Rscript collate_data.R [input_dir] [output_dir] [--include-pilot]
 #
+# Session: CALIBRATION (one part, not eye-tracked), then MANUAL / AUTOMATION1 /
+# AUTOMATION2, each run as consecutive parts (n_parts in
+# analysis/design_constants.json) with their own session index (block_idx), trial
+# file and EDF. Rows carry block (the condition name), part, trial (within the
+# part) and block_trial_idx (within the condition).
+#
 # Inputs, per task launch (python/virus_task.py refreshes the b00 files after
-# every block, so a launch that ended early still leaves complete exports for
-# its finished blocks; a partly run block is never exported):
+# every part, so a launch that ended early still leaves complete exports for
+# its finished parts; a partly run part is never exported):
 #   results_pNNN_<ts>_b00_ALL.csv                     all trials            (required)
-#   results_pNNN_<ts>_b00_POSTBLOCK_SLIDERS_ALL.csv   percentage sliders    (required)
-#   results_pNNN_<ts>_b00_POSTBLOCK_ALL.csv           trust questionnaire   (required if the launch had aided blocks)
+#   results_pNNN_<ts>_b00_POSTBLOCK_SLIDERS_ALL.csv   percentage sliders    (required if the launch ran a block's last part)
+#   results_pNNN_<ts>_b00_POSTBLOCK_ALL.csv           trust questionnaire   (required if it ran an aided block's last part)
 #   delta_pNNN_<ts>_bNN_CALIBRATION.csv               staircase summary     (required if the launch had CALIBRATION)
 #   results_pNNN_<ts>_DISPLAY_CHECK.csv               vsync check, 1 row    (required)
-#   results_pNNN_<ts>_EYETRACKING.csv                 eye tracker, 1 row per block started (required)
-# The EDF files themselves (results_pNNN_<ts>_bNN_<BLOCK>.edf, or .asc after
-# edf2asc / from the simulated tracker) are listed in input_manifest.csv when
-# present; tests/validate_collated_data.R checks the transfer status.
+#   results_pNNN_<ts>_EYETRACKING.csv                 eye tracker, 1 row per eye-tracked part started
+#                                                     (required if the launch had an eye-tracked part)
+# The EDF files themselves (results_pNNN_<ts>_bNN_<BLOCK>.edf, one per part of a
+# condition, or .asc after edf2asc / from the simulated tracker) are listed in
+# input_manifest.csv when present; tests/validate_collated_data.R checks the
+# transfer status.
 #
-# A participant may have several launches (a session resumed with --block after
-# a hard quit), but each block may appear only once per participant: move an
-# unwanted export out of the input folder to resolve a duplicate. Pilot launches
+# A participant may have several launches (a session resumed with --block
+# [--part] after a hard quit), but each part of a block may appear only once per
+# participant: move an unwanted export out of the input folder to resolve a
+# duplicate. Pilot launches
 # (_PILOT) are skipped unless --include-pilot is given. Values are copied as
 # text, so timing precision is preserved exactly; only the logical columns are
 # recoded from Python's True/False to TRUE/FALSE.
@@ -31,9 +40,14 @@
 suppressPackageStartupMessages({
   library("dplyr")
   library("readr")
+  library("jsonlite")
 })
 
 script <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1])
+DESIGN_PATH <- file.path(dirname(normalizePath(script)), "analysis", "design_constants.json")
+DESIGN <- fromJSON(DESIGN_PATH)
+N_PARTS <- unlist(DESIGN$n_parts)                  # parts per block (CALIBRATION 1)
+EYE_TRACKED <- DESIGN$eye_tracked_blocks           # the conditions; CALIBRATION is not eye-tracked
 args <- commandArgs(trailingOnly = TRUE)
 include_pilot <- "--include-pilot" %in% args
 args <- setdiff(args, "--include-pilot")
@@ -46,7 +60,8 @@ dir.create(OUTPUT_DIR, recursive = TRUE, showWarnings = FALSE)
 
 DESIGN_COLUMNS <- c(
   "participant_id", "run_timestamp", "key_black", "key_white", "keymap_flip", "pilot",
-  "counterbalance_row", "condition_order_idx", "block_order", "block", "block_idx", "trial", "global_trial",
+  "counterbalance_row", "condition_order_idx", "block_order", "block", "block_idx", "part", "trial",
+  "block_trial_idx", "global_trial",
   "trial_deadline_s", "difficulty_mode", "delta_fixed_mean", "delta_fixed_sd", "delta_stair_realised",
   "delta_stair_mean", "delta_step_down_used", "delta_step_up_used", "vblack_prop", "n_vblack", "n_vwhite",
   "auto_on", "aid_accuracy_setting", "aid_transparency_level", "stimulus", "aid_label", "aid_correct",
@@ -74,7 +89,8 @@ GEOMETRY_COLUMNS <- c(
 TRIAL_COLUMNS <- c(DESIGN_COLUMNS, TIMING_COLUMNS, LUMINANCE_COLUMNS, ET_COLUMNS, GEOMETRY_COLUMNS)
 
 SUMMARY_COLUMNS <- c(
-  "participant_id", "run_timestamp", "block", "block_idx", "trial", "global_trial", "counterbalance_row",
+  "participant_id", "run_timestamp", "block", "block_idx", "part", "trial", "block_trial_idx", "global_trial",
+  "counterbalance_row",
   "vblack_prop", "stimulus", "auto_on", "aid_accuracy_setting", "aid_label", "aid_correct",
   "response", "rt_s", "correct", "feedback",
   TIMING_COLUMNS, "stim_lum_diff_pct", "et_mode", "edf_file", "et_trialid", "et_onset_tracker_ms"
@@ -97,7 +113,7 @@ DISPLAY_CHECK_COLUMNS <- c(
   "pygame_version", "sdl_version", "platform", "message"
 )
 TRACKER_COLUMNS <- c(
-  "participant_id", "run_timestamp", "pilot", "block", "block_idx", "et_mode", "edf_host_name",
+  "participant_id", "run_timestamp", "pilot", "block", "block_idx", "part", "et_mode", "edf_host_name",
   "edf_local_path", "edf_transfer_status", "edf_bytes", "calibration_done", "calibration_result",
   "validation_avg_err_deg", "validation_max_err_deg", "drift_check_status", "n_trials_recorded",
   "blocking_calls_in_window"
@@ -173,13 +189,21 @@ for (path in files) {
   display_checks[[path]] <- dc
   add_manifest("display_check", ids, display_path, nrow(dc))
 
+  # The post-block measures follow a block's last part: a launch that ran only
+  # part 1 of a condition (it ended at the break, or ran --part 1) has none.
+  unknown <- setdiff(unique(tr$block), names(N_PARTS))
+  if (length(unknown)) stop("Unknown block(s) in ", path, ": ", paste(unknown, collapse = ", "), call. = FALSE)
+  last_part <- as.integer(tr$part) == unname(N_PARTS[tr$block])
   slider_path <- paste0(prefix, "_b00_POSTBLOCK_SLIDERS_ALL.csv")
-  if (!file.exists(slider_path)) stop("Missing same-run sliders export: ", slider_path, call. = FALSE)
-  sl <- read_text_csv(slider_path)
-  require_columns(sl, SLIDER_COLUMNS, slider_path)
-  check_same_run(sl, ids, slider_path)
-  sliders[[path]] <- left_join(sl, launch, by = c("participant_id", "run_timestamp"))
-  add_manifest("sliders", ids, slider_path, nrow(sl))
+  if (file.exists(slider_path)) {
+    sl <- read_text_csv(slider_path)
+    require_columns(sl, SLIDER_COLUMNS, slider_path)
+    check_same_run(sl, ids, slider_path)
+    sliders[[path]] <- left_join(sl, launch, by = c("participant_id", "run_timestamp"))
+    add_manifest("sliders", ids, slider_path, nrow(sl))
+  } else if (any(last_part, na.rm = TRUE)) {
+    stop("Missing same-run sliders export: ", slider_path, call. = FALSE)
+  }
 
   postblock_path <- paste0(prefix, "_b00_POSTBLOCK_ALL.csv")
   if (file.exists(postblock_path)) {
@@ -188,7 +212,7 @@ for (path in files) {
     check_same_run(pq, ids, postblock_path)
     postblock[[path]] <- left_join(pq, launch, by = c("participant_id", "run_timestamp"))
     add_manifest("postblock", ids, postblock_path, nrow(pq))
-  } else if (any(tr$auto_on == "1", na.rm = TRUE)) {
+  } else if (any(tr$auto_on == "1" & last_part, na.rm = TRUE)) {
     stop("Missing same-run trust questionnaire export: ", postblock_path, call. = FALSE)
   }
 
@@ -204,29 +228,34 @@ for (path in files) {
     add_manifest("calibration", ids, cal_path, nrow(cal))
   }
 
+  # One tracker row per eye-tracked part started (CALIBRATION has none).
   et_path <- paste0(prefix, "_EYETRACKING.csv")
-  if (!file.exists(et_path)) stop("Missing same-run eye-tracker log: ", et_path, call. = FALSE)
-  et <- read_text_csv(et_path)
-  require_columns(et, TRACKER_COLUMNS, et_path)
-  check_same_run(et, ids, et_path)
-  tracker_blocks[[path]] <- et
-  add_manifest("tracker_blocks", ids, et_path, nrow(et))
-  for (edf in unique(na.omit(et$edf_local_path))) {
-    found <- file.path(dirname(path), basename(edf))
-    for (candidate in unique(c(found, sub("\\.edf$", ".asc", found, ignore.case = TRUE)))) {
-      if (file.exists(candidate)) add_manifest("eye_data", ids, candidate, NA_integer_)
+  if (file.exists(et_path)) {
+    et <- read_text_csv(et_path)
+    require_columns(et, TRACKER_COLUMNS, et_path)
+    check_same_run(et, ids, et_path)
+    tracker_blocks[[path]] <- et
+    add_manifest("tracker_blocks", ids, et_path, nrow(et))
+    for (edf in unique(na.omit(et$edf_local_path))) {
+      found <- file.path(dirname(path), basename(edf))
+      for (candidate in unique(c(found, sub("\\.edf$", ".asc", found, ignore.case = TRUE)))) {
+        if (file.exists(candidate)) add_manifest("eye_data", ids, candidate, NA_integer_)
+      }
     }
+  } else if (any(tr$block %in% EYE_TRACKED)) {
+    stop("Missing same-run eye-tracker log: ", et_path, call. = FALSE)
   }
 }
 
 all_trials <- bind_rows(trials)
 duplicates <- all_trials |>
-  distinct(participant_id, block, run_timestamp) |>
-  count(participant_id, block) |>
+  distinct(participant_id, block, part, run_timestamp) |>
+  count(participant_id, block, part) |>
   filter(n > 1)
 if (nrow(duplicates)) {
-  stop("Block recorded in more than one launch (move the unwanted export out of ", INPUT_DIR, "): ",
-       paste0("p", duplicates$participant_id, " ", duplicates$block, collapse = ", "), call. = FALSE)
+  stop("Block part recorded in more than one launch (move the unwanted export out of ", INPUT_DIR, "): ",
+       paste0("p", duplicates$participant_id, " ", duplicates$block, " part ", duplicates$part, collapse = ", "),
+       call. = FALSE)
 }
 all_trials <- all_trials |>
   arrange(as.integer(participant_id), as.integer(global_trial))
@@ -244,7 +273,7 @@ write_csv(select(bind_rows(display_checks), all_of(DISPLAY_CHECK_COLUMNS)),
           file.path(OUTPUT_DIR, "data_virus_display_checks.csv"), na = "")
 write_csv(bind_rows(tracker_blocks), file.path(OUTPUT_DIR, "data_virus_tracker_blocks.csv"), na = "")
 write_csv(bind_rows(manifest), file.path(OUTPUT_DIR, "input_manifest.csv"), na = "")
-sources <- normalizePath(script)
+sources <- c(normalizePath(script), normalizePath(DESIGN_PATH))
 write_csv(tibble(path = sources, md5 = unname(tools::md5sum(sources))),
           file.path(OUTPUT_DIR, "source_checksums.csv"))
 
@@ -252,7 +281,7 @@ message("trials: ", n_distinct(all_trials$participant_id), " participants, ", nr
         length(files), " launch(es)")
 message("sliders: ", nrow(bind_rows(sliders)), " rows; trust questionnaire: ", nrow(bind_rows(postblock)),
         " rows; calibrations: ", length(calibration), "; display checks: ", length(display_checks),
-        "; tracker blocks: ", nrow(bind_rows(tracker_blocks)))
+        "; tracker parts: ", nrow(bind_rows(tracker_blocks)))
 sync <- table(bind_rows(display_checks)$sync_mode)
 message("display sync per launch: ", paste(names(sync), sync, sep = "=", collapse = ", "))
 modes <- table(all_trials$et_mode)

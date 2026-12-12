@@ -17,7 +17,9 @@
 #          not shift it (checked: |mean difference| < 1 percentage point).
 # Models: accuracy / log RT ~ condition (MANUAL, HIGH = 95% aid, LOW = 65% aid)
 # over the three main blocks; accuracy / agreement / log RT ~ reliability +
-# aid_correct over the two aided blocks.
+# aid_correct over the two aided blocks. Each main block runs as two consecutive
+# parts (part 1 / 2): the models pool them (a block is one condition); a
+# condition x part summary is printed and every condition must have both parts.
 # --assert-simulated-directions (tests/simulate_sessions.py data only) asserts the
 # simulated effects are recovered: agreement higher with the 95% aid than the
 # 65% aid, accuracy higher when the aid is correct, and accuracy HIGH > MANUAL > LOW
@@ -70,6 +72,15 @@ cells <- a %>% group_by(condition) %>%
             .groups = "drop")
 cat("\nCell summary (main blocks, after RT200):\n")
 print(as.data.frame(cells), row.names = FALSE)
+a$part <- as.integer(a$part)
+part_cells <- a %>% group_by(condition, part) %>%
+  summarise(n = n(), accuracy = round(mean(acc), 3), agreement = round(mean(agree, na.rm = TRUE), 3),
+            median_rt_s = round(median(rt_s, na.rm = TRUE), 3), timeouts = sum(timeout), .groups = "drop")
+cat("\nCondition x part (after RT200):\n")
+print(as.data.frame(part_cells), row.names = FALSE)
+both <- a %>% distinct(participant, condition, part) %>% count(participant, condition)
+chk(all(both$n == 2L) && nrow(both) == 3L * nlevels(droplevels(a$participant)),
+    "every participant has both parts (1 and 2) of every condition")
 
 fit <- function(label, formula, data, family = NULL) {
   m <- tryCatch(if (is.null(family)) lm(formula, data = data) else glm(formula, family = family, data = data),

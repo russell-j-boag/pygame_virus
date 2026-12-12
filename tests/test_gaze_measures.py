@@ -96,13 +96,18 @@ class HandBuiltTests(unittest.TestCase):
         self.assertEqual((m["dwell_resp_d_ms"], m["dwell_resp_j_ms"]), (200.0, 300.0))
         self.assertEqual((m["prop_resp_d"], m["prop_resp_j"]), (0.2, 0.3))
         self.assertEqual((m["response_key"], m["dwell_resp_chosen_ms"], m["dwell_resp_other_ms"]), ("D", 200.0, 300.0))
+        # Flipped keys (J = V-BLACK): the V-BLACK label is the right column (RESP_J), V-WHITE the left.
+        self.assertEqual((m["key_black"], m["dwell_resp_black_ms"], m["dwell_resp_white_ms"]), ("J", 300.0, 200.0))
         m = self.measures(text, aoi_row(et_trialid="B2T3", response="WHITE", key_black="D", key_white="J"),
                           trialid="B2T3")
         self.assertEqual((m["response_key"], m["dwell_resp_chosen_ms"], m["dwell_resp_other_ms"]), ("J", 300.0, 200.0))
+        self.assertEqual((m["key_black"], m["dwell_resp_black_ms"], m["dwell_resp_white_ms"]), ("D", 200.0, 300.0))
         m = self.measures(text.replace("RESPONSE WHITE D", "TIMEOUT"),
                           aoi_row(et_trialid="B2T3", response="TIMEOUT", key_black="D", key_white="J"), trialid="B2T3")
         self.assertEqual((m["response_key"], m["dwell_resp_chosen_ms"], m["dwell_resp_other_ms"]), ("", "", ""))
         self.assertEqual(m["dwell_resp_d_ms"], 200.0)
+        # Label columns are defined without a response: on timeouts too.
+        self.assertEqual((m["dwell_resp_black_ms"], m["dwell_resp_white_ms"]), (200.0, 300.0))
 
     def test_circle_not_box(self):
         self.assertEqual(gm.aoi_at(gm._aoi_rects(aoi_row()), 400.0, 160.0), None)    # box corner
@@ -159,6 +164,7 @@ class SimulatedTrackerTests(unittest.TestCase):
                     tr.message(m, c.t - onset)
                 tr.trial_var("block", "AUTOMATION1")
                 tr.trial_var("response_key", "NA" if rt is None else key_black)
+                tr.trial_var("key_black", key_black)
                 tr.message("TRIAL_RESULT 1")
                 tr.stop_recording()
                 rows.append(row)

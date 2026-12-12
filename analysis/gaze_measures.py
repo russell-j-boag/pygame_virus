@@ -7,8 +7,12 @@ Input
     AID, TIMER, PROGRESS, RESP_D and RESP_J (the left / right response-label
     columns) are rectangles; STIM (the sample dish) is the circle inscribed in
     its box (IAREA ELLIPSE in the EDF).
-  * One ASC file per block. On the lab PC convert each EDF with SR Research's
-    edf2asc (EyeLink Developers Kit, or File > Convert in Data Viewer):
+  * One ASC file per eye-tracked part: each condition (MANUAL, AUTOMATION1,
+    AUTOMATION2) runs as two parts with their own session index (block_idx) and
+    EDF, e.g. results_p001_<ts>_b02_MANUAL.edf (part 1) and ..._b03_MANUAL.edf
+    (part 2). CALIBRATION (the staircase) is not eye-tracked: its rows have
+    et_mode none and are skipped. On the lab PC convert each EDF with SR
+    Research's edf2asc (EyeLink Developers Kit, or File > Convert in Data Viewer):
         edf2asc -y results_p001_20270301_101500_b02_MANUAL.edf
     which writes results_..._b02_MANUAL.asc beside it (-y overwrites; keep the
     samples: do not pass -ns / -nmsg / -e). The simulated tracker
@@ -26,6 +30,10 @@ Per trial (response window = [STIM_ONSET, RESPONSE or TIMEOUT), tracker ms):
   dwell_resp_chosen_ms      dwell on the label column of the key pressed (D or J,
   dwell_resp_other_ms       from response + key_black / key_white) and on the other
                             column; blank on timeouts
+  dwell_resp_black_ms       dwell on the column showing the V-BLACK label and on the one
+  dwell_resp_white_ms       showing V-WHITE (from key_black: D = left column RESP_D,
+                            J = right column RESP_J when the keys are flipped); on every
+                            trial, timeouts included
   n_transitions_aid_stim    switches between AID and STIM over the window's fixation
                             sequence (other fixations are skipped)
   n_blinks                  blinks overlapping the window
@@ -42,10 +50,13 @@ Checks: the ASC onset (STIM_ONSET message - offset) must match the CSV's
 et_onset_tracker_ms (per-trial clock pair) within 1 ms. --compare-truth compares
 every measure with the simulated tracker's known answers (tests).
 
+Output rows carry block (the condition), block_idx (the part's session index),
+part, trial (within the part) and block_trial_idx (within the condition).
+
 Usage:
   python analysis/gaze_measures.py --data data --asc-dir output --out analysis_outputs/gaze_measures.csv
       [--include-pilot] [--compare-truth gaze_truth.csv] [--allow-missing]
-(the simulated truth is keyed by participant, EDF file and trial id: a block
+(the simulated truth is keyed by participant, EDF file and trial id: a part
 started again after a hard quit reuses its trial ids in a new EDF)
 """
 from __future__ import annotations
@@ -65,15 +76,16 @@ AOI_SHAPES = {"AID": "RECTANGLE", "STIM": "ELLIPSE", "TIMER": "RECTANGLE", "PROG
 BASELINE_MS = 200.0
 ONSET_TOL_MS = 1.0   # + half the clock-pair gap + 0.1 ms drift allowance, per trial
 OUT_FIELDS = (
-    "participant_id", "run_timestamp", "block", "block_idx", "trial", "et_trialid", "edf_file",
+    "participant_id", "run_timestamp", "block", "block_idx", "part", "trial", "block_trial_idx", "et_trialid",
+    "edf_file",
     "onset_ms", "end_ms", "window_ms", "onset_vs_clock_pair_ms",
     "first_fix_latency_aid_ms", *(f"dwell_{n.lower()}_ms" for n in AOI_ORDER),
     *(f"prop_{n.lower()}" for n in AOI_ORDER), "response_key", "dwell_resp_chosen_ms", "dwell_resp_other_ms",
-    "n_fixations", "n_transitions_aid_stim", "n_blinks",
+    "key_black", "dwell_resp_black_ms", "dwell_resp_white_ms", "n_fixations", "n_transitions_aid_stim", "n_blinks",
     "pupil_baseline", "pupil_mean", "pupil_bc", "prop_missing_samples", "stim_lum_diff_pct",
 )
 TRUTH_FIELDS = ("first_fix_latency_aid_ms", *(f"dwell_{n.lower()}_ms" for n in AOI_ORDER),
-                "dwell_resp_chosen_ms", "dwell_resp_other_ms",
+                "dwell_resp_chosen_ms", "dwell_resp_other_ms", "dwell_resp_black_ms", "dwell_resp_white_ms",
                 "n_transitions_aid_stim", "n_blinks", "pupil_baseline", "pupil_mean")
 
 _MSG = re.compile(r"^MSG\s+(\d+)\s+(.*)$")
@@ -193,6 +205,12 @@ def response_key(row: Dict[str, str]) -> Optional[str]:
     return key if key in ("D", "J") else None
 
 
+def black_key(row: Dict[str, str]) -> Optional[str]:
+    """The column showing the V-BLACK label: D (left, RESP_D) or J (right, RESP_J; flipped keys)."""
+    key = row.get("key_black")
+    return key if key in ("D", "J") else None
+
+
 def trial_measures(tr: Trial, row: Dict[str, str]) -> Dict[str, object]:
     onset = tr.event_time("STIM_ONSET")
     end = tr.event_time("RESPONSE")
@@ -230,6 +248,7 @@ def trial_measures(tr: Trial, row: Dict[str, str]) -> Dict[str, object]:
     gap = _num(row.get("et_clock_gap_ms", "") or "") or 0.0
     out["_onset_tol_ms"] = ONSET_TOL_MS + gap / 2.0 + 0.1
     key = response_key(row)
+    black = black_key(row)
     for n in AOI_ORDER:
         out[f"dwell_{n.lower()}_ms"] = dwell[n]
         out[f"prop_{n.lower()}"] = round(dwell[n] / win, 6) if win else ""
@@ -239,6 +258,9 @@ def trial_measures(tr: Trial, row: Dict[str, str]) -> Dict[str, object]:
         response_key=key or "",
         dwell_resp_chosen_ms=dwell[f"RESP_{key}"] if key else "",
         dwell_resp_other_ms=dwell["RESP_J" if key == "D" else "RESP_D"] if key else "",
+        key_black=black or "",
+        dwell_resp_black_ms=dwell[f"RESP_{black}"] if black else "",
+        dwell_resp_white_ms=dwell["RESP_J" if black == "D" else "RESP_D"] if black else "",
         n_fixations=n_fix, n_transitions_aid_stim=max(0, len(seq) - 1), n_blinks=n_blinks,
         pupil_baseline="" if pb is None else pb, pupil_mean="" if pm is None else pm,
         pupil_bc="" if (pb is None or pm is None) else pm - pb,
@@ -270,8 +292,8 @@ def compute(data_dir, asc_dir, *, include_pilot=False, eye=None):
         trials = cache[edf]
         tr = trials.get(r["et_trialid"]) if trials else None
         m = trial_measures(tr, r) if tr else {k: "" for k in OUT_FIELDS}
-        m.update({k: r.get(k, "") for k in ("participant_id", "run_timestamp", "block", "block_idx", "trial",
-                                            "et_trialid", "edf_file")})
+        m.update({k: r.get(k, "") for k in ("participant_id", "run_timestamp", "block", "block_idx", "part", "trial",
+                                            "block_trial_idx", "et_trialid", "edf_file")})
         if tr is None and trials is not None:
             missing.append(f"{edf}:{r['et_trialid']}")
         out.append(m)
@@ -335,6 +357,8 @@ def main(argv=None):
               f"prop_resp_d {mean('prop_resp_d'):.3f}, prop_resp_j {mean('prop_resp_j'):.3f}, "
               f"dwell_resp_chosen_ms {mean('dwell_resp_chosen_ms'):.1f}, "
               f"dwell_resp_other_ms {mean('dwell_resp_other_ms'):.1f}, "
+              f"dwell_resp_black_ms {mean('dwell_resp_black_ms'):.1f}, "
+              f"dwell_resp_white_ms {mean('dwell_resp_white_ms'):.1f}, "
               f"transitions {mean('n_transitions_aid_stim'):.2f}, pupil_bc {mean('pupil_bc'):.1f}")
     if a.compare_truth:
         bad, worst = compare_truth(measures, a.compare_truth)

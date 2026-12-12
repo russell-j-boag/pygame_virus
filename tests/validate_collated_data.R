@@ -1,7 +1,8 @@
 #!/usr/bin/env Rscript
 # Collated-data contract for the virus eye-tracking experiment (CALIBRATION
-# staircase, then MANUAL / 95% aid / 65% aid in counterbalanced order; 300 +
-# 3 x 200 trials; EyeLink; pupil-ready greyscale display).
+# staircase, not eye-tracked, then MANUAL / 95% aid / 65% aid in counterbalanced
+# order, each condition as two consecutive 200-trial parts with its own EDF:
+# 300 + 3 x 2 x 200 trials; EyeLink; pupil-ready greyscale display).
 #
 # Usage:
 #   Rscript tests/validate_collated_data.R <data_dir> [--allow-dummy-display] [--expect-pilot]
@@ -13,14 +14,18 @@
 # staircase, padding, counterbalancing) are re-derived here independently of
 # the task code. Prints a report; exits with status 1 if any check fails.
 #
-# Real (non-pilot) data must have et_mode == eyelink on every row and an EDF
-# that transferred for every block; --expect-pilot or --allow-no-eyetracker
-# accept the simulated / dummy / none modes (Mac pilots, simulations).
+# Real (non-pilot) data must have et_mode == eyelink on every condition row and
+# an EDF that transferred for every part of every condition; CALIBRATION rows
+# are never eye-tracked (et_mode none, tracker columns blank, no EDF).
+# --expect-pilot or --allow-no-eyetracker accept the simulated / dummy / none
+# modes on the condition rows (Mac pilots, simulations).
 #
 # Coding: `correct` is TRUE/FALSE (timeouts FALSE); `aid_correct` TRUE/FALSE on
-# aided trials; auto_on and pilot are 1/0. A hard quit (Option/Alt+Q) ends the
-# launch; its unfinished block is never exported and is run again with --block,
-# so every exported block must be complete.
+# aided trials; auto_on and pilot are 1/0. block is the condition name, part
+# its part (1..n_parts), trial the index within the part and block_trial_idx the
+# index within the condition. A hard quit (Option/Alt+Q) ends the launch; its
+# unfinished part is never exported and is run again with --block [--part], so
+# every exported part must be complete.
 
 suppressPackageStartupMessages({
   library(dplyr)
@@ -102,7 +107,7 @@ et_cols <- c("fixation_onset_s", "feedback_onset_s", "et_mode", "edf_file", "et_
              "et_clock_gap_ms")
 geom_cols <- c("screen_width_px", "screen_height_px", "screen_width_cm", "view_distance_cm", "px_per_deg",
                "aoi_pad_deg")
-num_cols <- c("block_idx", "trial", "global_trial", "trial_deadline_s", "delta_fixed_mean", "delta_fixed_sd",
+num_cols <- c("block_idx", "part", "trial", "block_trial_idx", "global_trial", "trial_deadline_s", "delta_fixed_mean", "delta_fixed_sd",
               "delta_stair_realised", "delta_stair_mean", "delta_step_down_used", "delta_step_up_used",
               "vblack_prop", "n_vblack", "n_vwhite", "auto_on", "aid_accuracy_setting", "aid_onset_ms",
               "aid_onset_ms_rel", "rt_s", "rt_ms", "counterbalance_row", "condition_order_idx", "pilot",
@@ -123,15 +128,20 @@ d$participant_id <- as.integer(d$participant_id)
 d <- d %>% arrange(participant_id, global_trial)
 
 acc_by_block <- unlist(design$aid_accuracy_by_block)
+n_parts <- unlist(design$n_parts)
 deadline_s <- design$deadline_s
 n_dots <- design$n_dots
 timeout <- d$response == "TIMEOUT"
 aided <- d$block %in% names(acc_by_block)
 calib <- d$block == design$calibration_block
+et_blocks <- d$block %in% design$eye_tracked_blocks
 
 # ---------------------------------------------------------------------------
 section("Codings")
 check_rows(d$block %in% design$session_blocks, "block in {CALIBRATION, MANUAL, AUTOMATION1, AUTOMATION2}", d)
+check_rows(!is.na(d$part) & d$part >= 1 & d$part <= n_parts[d$block] & d$part == round(d$part),
+           sprintf("part in 1..n_parts (CALIBRATION 1, each condition %s)",
+                   paste(unique(n_parts[design$main_blocks]), collapse = "/")), d)
 check_rows(d$response %in% c(design$responses, "TIMEOUT"), "response in {BLACK, WHITE, TIMEOUT}", d)
 check_rows(d$stimulus %in% design$responses, "stimulus in {BLACK, WHITE}", d)
 check_rows(d$correct %in% c("TRUE", "FALSE"), "correct is TRUE/FALSE (timeouts FALSE)", d)
@@ -256,7 +266,8 @@ if (check(file.exists(dc_path), "data_virus_display_checks.csv exists")) {
 
 # ---------------------------------------------------------------------------
 section("Session structure and counterbalancing")
-n_design <- unlist(design$n_trials[[size]])
+n_design <- unlist(design$n_trials[[size]])            # per block (condition) total
+part_n <- unlist(design$part_n_trials[[size]])        # per part
 participants <- sort(unique(d$participant_id))
 info("%d participant(s): %s; %d launch(es); expected session size: %s", length(participants),
      paste(participants, collapse = ", "), nrow(distinct(d, participant_id, run_timestamp)), size)
@@ -274,14 +285,25 @@ for (pid in participants) {
   check(identical(as.integer(x$global_trial), seq_len(n_total)),
         sprintf("%s global_trial contiguous 1..%d (complete session)", tag, n_total),
         sprintf("seen %d rows", nrow(x)))
-  blocks_seen <- x %>% group_by(block_idx) %>%
+  # The session's parts in global_trial order: CALIBRATION, then each condition's parts 1..n back to back;
+  # block_idx = the block's position in the session (the same for all of its parts).
+  exp_block <- rep(order, n_parts[order])
+  exp_part <- unlist(lapply(order, function(b) seq_len(n_parts[[b]])))
+  exp_idx <- rep(seq_along(order), n_parts[order])
+  blocks_seen <- x %>% group_by(block_idx, part) %>%
     summarise(block = first(block), nb = n_distinct(block), launches = n_distinct(run_timestamp), n = n(),
-              .groups = "drop")
-  check(all(blocks_seen$nb == 1L) && identical(blocks_seen$block, order) &&
-          identical(as.integer(blocks_seen$block_idx), seq_along(order)),
-        paste(tag, "block sequence", paste(order, collapse = " > ")),
-        paste("seen:", paste(blocks_seen$block, collapse = " > ")))
-  check(all(blocks_seen$launches == 1L), paste(tag, "each block recorded in one launch"))
+              first_gt = min(global_trial), last_gt = max(global_trial), .groups = "drop") %>%
+    arrange(first_gt)
+  check(all(blocks_seen$nb == 1L) && identical(blocks_seen$block, unname(exp_block)) &&
+          identical(as.integer(blocks_seen$part), as.integer(exp_part)) &&
+          identical(as.integer(blocks_seen$block_idx), as.integer(exp_idx)),
+        paste(tag, "part sequence", paste(sprintf("%d %s/%d", exp_idx, exp_block, exp_part), collapse = " > ")),
+        paste("seen:", paste(sprintf("%s %s/%s", blocks_seen$block_idx, blocks_seen$block, blocks_seen$part),
+                             collapse = " > ")))
+  check(all(head(blocks_seen$last_gt, -1) + 1 == tail(blocks_seen$first_gt, -1)) &&
+          all(blocks_seen$last_gt - blocks_seen$first_gt + 1 == blocks_seen$n),
+        paste(tag, "each part's trials consecutive, and each condition's parts consecutive and in order"))
+  check(all(blocks_seen$launches == 1L), paste(tag, "each part recorded in one launch"))
   launches <- unique(x$run_timestamp)
   if (length(launches) > 1L) info("%s: %d launches (%s)", tag, length(launches), paste(launches, collapse = ", "))
   check(all(x$counterbalance_row == as.numeric(row$counterbalance_row)) &&
@@ -293,52 +315,80 @@ for (pid in participants) {
                 row$counterbalance_row, row$condition_order_idx, row$key_black))
   for (b in unique(x$block)) {
     xb <- x[x$block == b, ]
-    check(identical(as.integer(xb$trial), seq_len(n_design[[b]])),
-          sprintf("%s %s trials 1..%d", tag, b, n_design[[b]]), sprintf("seen %d", nrow(xb)))
+    check(identical(as.integer(xb$block_trial_idx), seq_len(n_design[[b]])) &&
+            all(xb$trial == xb$block_trial_idx - (xb$part - 1) * part_n[[b]]) &&
+            all(tapply(xb$trial, xb$part, function(t) identical(as.integer(t), seq_len(part_n[[b]])))),
+          sprintf("%s %s: %d part(s) of trials 1..%d; block_trial_idx 1..%d", tag, b, n_parts[[b]], part_n[[b]],
+                  n_design[[b]]), sprintf("seen %d", nrow(xb)))
   }
 }
 
 # ---------------------------------------------------------------------------
-section("Exact schedules per block (recomputed from trial rows)")
+section("Exact schedules per part and per condition (recomputed from trial rows)")
 round_half_up <- function(x) floor(x + 0.5)
-cells <- d %>%
-  group_by(participant_id, block) %>%
-  summarise(n = n(), n_black = sum(stimulus == "BLACK"), n_aid_correct = sum(aid_correct == "TRUE"),
-            n_err_black = sum(aid_correct == "FALSE" & stimulus == "BLACK"),
-            n_err_white = sum(aid_correct == "FALSE" & stimulus == "WHITE"), .groups = "drop")
-bad_class <- with(cells, !(n_black %in% c(floor(n / 2), ceiling(n / 2))) | !(n_black == floor(n / 2) | n_black == ceiling(n / 2)))
-check(!any(bad_class), sprintf("half V-BLACK samples in every block (%d blocks)", nrow(cells)),
-      with(cells[bad_class, ], sprintf("participant %d %s: %d/%d", participant_id, block, n_black, n)))
-ac <- cells[cells$block %in% names(acc_by_block), ]
-if (nrow(ac)) {
+# k = number of parts summed in a cell (1 for a part, n_parts for a condition total): each part's schedule is exact
+# (build_block_schedule), so a condition's counts are the sums of its parts' exact counts. Class split of the aid
+# errors: within 0.5 of proportional per part (exact for the full design: 5 + 5 / 35 + 35 per part).
+schedule_checks <- function(cells, unit, k) {
+  pn <- cells$n / k
+  bad_class <- with(cells, !(n_black >= k * floor(pn / 2) & n_black <= k * ceiling(pn / 2)))
+  check(!any(bad_class), sprintf("half V-BLACK samples in every %s (%d)", unit, nrow(cells)),
+        with(cells[bad_class, ], sprintf("participant %d %s %s: %d/%d", participant_id, block, label, n_black, n)))
+  ac <- cells[cells$block %in% names(acc_by_block), ]
+  if (!nrow(ac)) return(invisible(ac))
   acc <- unname(acc_by_block[ac$block])
-  n_err <- ac$n - round_half_up(ac$n * acc)
-  ok_n <- ac$n_aid_correct == ac$n - n_err
-  check(all(ok_n), "aid-correct count == round(n x accuracy) in every aided block",
-        with(ac[!ok_n, ], sprintf("participant %d %s: %d/%d", participant_id, block, n_aid_correct, n)))
+  k_ac <- if (length(k) > 1) k[cells$block %in% names(acc_by_block)] else k
+  n_correct <- k_ac * round_half_up(ac$n / k_ac * acc)
+  n_err <- ac$n - n_correct
+  ok_n <- ac$n_aid_correct == n_correct
+  check(all(ok_n), sprintf("aid-correct count == %s in every aided %s", if (all(k_ac == 1)) "round(n x accuracy)"
+                           else "the sum of its parts' round(n x accuracy)", unit),
+        with(ac[!ok_n, ], sprintf("participant %d %s %s: %d/%d", participant_id, block, label, n_aid_correct, n)))
   prop <- n_err * ac$n_black / ac$n
-  ok_split <- abs(ac$n_err_black - prop) <= 0.5 + 1e-9
-  check(all(ok_split), "aid errors split across V-BLACK / V-WHITE in proportion to class size",
-        with(ac[!ok_split, ], sprintf("participant %d %s: %d / %d", participant_id, block, n_err_black, n_err_white)))
-  print(as.data.frame(ac %>% group_by(block) %>%
-                        summarise(blocks = n(), n = first(n), aid_correct = paste(unique(n_aid_correct), collapse = "/"),
+  ok_split <- abs(ac$n_err_black - prop) <= 0.5 * k_ac + 1e-9
+  check(all(ok_split), sprintf("aid errors split across V-BLACK / V-WHITE in proportion to class size in every %s", unit),
+        with(ac[!ok_split, ], sprintf("participant %d %s %s: %d / %d", participant_id, block, label, n_err_black,
+                                      n_err_white)))
+  invisible(ac)
+}
+cell_summary <- function(x) summarise(x, n = n(), n_black = sum(stimulus == "BLACK"),
+                                      n_aid_correct = sum(aid_correct == "TRUE"),
+                                      n_err_black = sum(aid_correct == "FALSE" & stimulus == "BLACK"),
+                                      n_err_white = sum(aid_correct == "FALSE" & stimulus == "WHITE"), .groups = "drop")
+part_cells <- d %>% group_by(participant_id, block, part) %>% cell_summary() %>% mutate(label = paste("part", part))
+check(all(part_cells$n == part_n[part_cells$block]), sprintf("every part has its designed size (%s)",
+      paste(sprintf("%s %d", names(part_n), part_n), collapse = ", ")))
+ac_part <- schedule_checks(part_cells, "part", 1)
+cond_cells <- d %>% group_by(participant_id, block) %>% cell_summary() %>% mutate(label = "total")
+ac_cond <- schedule_checks(cond_cells, "condition (sum of its exact parts)", unname(n_parts[cond_cells$block]))
+if (nrow(ac_part)) {
+  print(as.data.frame(ac_part %>% group_by(block, part) %>%
+                        summarise(parts = n(), n = first(n), aid_correct = paste(unique(n_aid_correct), collapse = "/"),
+                                  errors_black_white = paste(unique(paste0(n_err_black, "/", n_err_white)), collapse = " "),
+                                  .groups = "drop")), row.names = FALSE)
+  print(as.data.frame(ac_cond %>% group_by(block) %>%
+                        summarise(conditions = n(), n = first(n), aid_correct = paste(unique(n_aid_correct), collapse = "/"),
                                   errors_black_white = paste(unique(paste0(n_err_black, "/", n_err_white)), collapse = " "),
                                   .groups = "drop")), row.names = FALSE)
 }
 
 # ---------------------------------------------------------------------------
-section("Post-block sliders and questionnaire")
+section("Post-block sliders and questionnaire (once per block, after its last part)")
+# The launch of each block's last part: the post-block measures follow it (block_idx = the block's).
+last_parts <- d %>% filter(part == n_parts[block]) %>%
+  distinct(participant_id, run_timestamp, block, last_idx = block_idx)
 sl_path <- file.path(data_dir, "data_virus_sliders_all.csv")
 if (check(file.exists(sl_path), "data_virus_sliders_all.csv exists")) {
   sl <- read_text(sl_path)
   sl$participant_id <- as.integer(sl$participant_id)
   got <- sl %>% group_by(participant_id, run_timestamp, block) %>%
-    summarise(keys = paste(sort(question_key), collapse = ","), .groups = "drop")
+    summarise(keys = paste(sort(question_key), collapse = ","), idx = paste(unique(block_idx), collapse = "/"),
+              .groups = "drop")
   exp_keys <- vapply(design$slider_keys_by_block, paste, "", collapse = ",")
-  blocks_run <- d %>% distinct(participant_id, run_timestamp, block)
-  j <- blocks_run %>% left_join(got, by = c("participant_id", "run_timestamp", "block"))
-  check(all(!is.na(j$keys) & j$keys == exp_keys[j$block]) && nrow(got) == nrow(blocks_run),
-        "one slider set per block (own accuracy; plus the aid's accuracy after aided blocks)")
+  j <- last_parts %>% left_join(got, by = c("participant_id", "run_timestamp", "block"))
+  check(all(!is.na(j$keys) & j$keys == exp_keys[j$block] & j$idx == as.character(j$last_idx)) &&
+          nrow(got) == nrow(last_parts),
+        "one slider set per block, after its last part (own accuracy; plus the aid's accuracy after aided blocks)")
   r <- num(sl$response_percent)
   check(all(!is.na(r) & r >= 0 & r <= 100 & r == round(r)), "slider responses are whole percentages 0-100")
 }
@@ -347,11 +397,12 @@ pq_path <- file.path(data_dir, "data_virus_postblock_all.csv")
 if (any(aided) && check(file.exists(pq_path), "data_virus_postblock_all.csv exists")) {
   pq <- read_text(pq_path)
   pq$participant_id <- as.integer(pq$participant_id)
-  got <- pq %>% count(participant_id, run_timestamp, block)
-  blocks_run <- d %>% distinct(participant_id, run_timestamp, block) %>% filter(block %in% q$blocks)
+  got <- pq %>% group_by(participant_id, run_timestamp, block) %>%
+    summarise(n = n(), idx = paste(unique(block_idx), collapse = "/"), .groups = "drop")
+  blocks_run <- last_parts %>% filter(block %in% q$blocks)
   j <- blocks_run %>% left_join(got, by = c("participant_id", "run_timestamp", "block"))
-  check(all(!is.na(j$n) & j$n == q$n_items) && nrow(got) == nrow(blocks_run),
-        sprintf("%d trust items after each aided block, none after the others", q$n_items))
+  check(all(!is.na(j$n) & j$n == q$n_items & j$idx == as.character(j$last_idx)) && nrow(got) == nrow(blocks_run),
+        sprintf("%d trust items after each aided block's last part, none after the others", q$n_items))
   r <- num(pq$response)
   check(all(!is.na(r) & r >= q$scale_min & r <= q$scale_max & r == round(r)),
         sprintf("questionnaire responses are integers %d-%d", q$scale_min, q$scale_max))
@@ -384,21 +435,32 @@ if (nrow(d) > 2) {
 }
 
 # ---------------------------------------------------------------------------
-section("Eye tracking")
+section("Eye tracking (every part of a condition; never CALIBRATION)")
 modes <- sort(unique(d$et_mode))
 info("et_mode: %s", paste(sprintf("%s (%d rows)", modes, as.integer(table(d$et_mode)[modes])), collapse = ", "))
 check_rows(d$et_mode %in% design$eyetracker_modes, "et_mode is a known mode", d)
+check_rows(et_blocks | (d$et_mode == "none" & is.na(d$edf_file) & is.na(d$et_trialid) & is.na(d$et_onset_tracker_ms) &
+                          is.na(d$et_clock_getsecs_s) & is.na(d$et_clock_tracker_ms) & is.na(d$et_clock_gap_ms) &
+                          is.na(d$et_msg_max_send_ms) & is.na(d$et_n_msgs_in_window)),
+           "CALIBRATION not eye-tracked: et_mode none, every other tracker column blank", d)
 if (expect_pilot || allow_no_et) {
-  info("et_mode other than eyelink accepted (%s)", if (expect_pilot) "--expect-pilot" else "--allow-no-eyetracker")
+  info("et_mode other than eyelink accepted on condition rows (%s)",
+       if (expect_pilot) "--expect-pilot" else "--allow-no-eyetracker")
 } else {
-  check_rows(d$et_mode == "eyelink", "et_mode == eyelink on every non-pilot row", d)
+  check_rows(!et_blocks | d$et_mode == "eyelink", "et_mode == eyelink on every non-pilot condition row", d)
 }
-per_session_mode <- d %>% group_by(participant_id) %>% summarise(n = n_distinct(et_mode), .groups = "drop")
-check(all(per_session_mode$n == 1L), "one eye-tracker mode per participant")
-tracked <- d$et_mode != "none"
+per_session_mode <- d %>% filter(block %in% design$eye_tracked_blocks) %>% group_by(participant_id) %>%
+  summarise(n = n_distinct(et_mode), .groups = "drop")
+check(all(per_session_mode$n == 1L), "one eye-tracker mode per participant (condition rows)")
+tracked <- et_blocks & d$et_mode != "none"
 check_rows(!tracked | (!is.na(d$edf_file) & nzchar(d$edf_file)), "edf_file recorded on tracked rows", d)
-check_rows(!tracked | same(d$et_trialid, sprintf("B%dT%d", as.integer(d$block_idx), as.integer(d$trial))),
-           "et_trialid == B<block_idx>T<trial> on tracked rows", d)
+check_rows(!tracked | same(d$et_trialid, sprintf("B%dP%dT%d", as.integer(d$block_idx), as.integer(d$part),
+                                                 as.integer(d$trial))),
+           "et_trialid == B<block_idx>P<part>T<trial> on tracked rows", d)
+check_rows(!tracked | same(basename(sub("\\.(edf|asc)$", "", d$edf_file, ignore.case = TRUE)),
+                           sprintf("results_p%03d_%s_b%02d_%s_P%d", as.integer(d$participant_id), d$run_timestamp,
+                                   as.integer(d$block_idx), d$block, as.integer(d$part))),
+           "edf_file == results_pNNN_<ts>_bNN_<BLOCK>_P<part> (one EDF per part) on tracked rows", d)
 check_rows(!tracked | (d$et_n_msgs_in_window == 1 & is.finite(d$et_msg_max_send_ms) & d$et_msg_max_send_ms >= 0),
            "one message (STIM_ONSET) inside each response window, send time logged", d)
 clocked <- d$et_mode %in% c("eyelink", "simulated")
@@ -419,19 +481,23 @@ if (any(clocked)) {
 tb_path <- file.path(data_dir, "data_virus_tracker_blocks.csv")
 if (check(file.exists(tb_path), "data_virus_tracker_blocks.csv exists")) {
   tb <- read_text(tb_path)
-  blocks <- d %>% group_by(participant_id, run_timestamp, block_idx, block) %>%
+  blocks <- d %>% filter(block %in% design$eye_tracked_blocks) %>%
+    group_by(participant_id, run_timestamp, block_idx, block, part) %>%
     summarise(n_rows = n(), mode = first(et_mode), edf = first(edf_file), n_edf = n_distinct(edf_file),
               .groups = "drop")
-  check(all(blocks$n_edf == 1L), "one EDF file per block")
+  check(all(blocks$n_edf == 1L), "one EDF file per part of every condition")
   if (nrow(tb)) {
     tb$participant_id <- as.integer(tb$participant_id)
     tb$block_idx <- as.integer(tb$block_idx)
-    dup <- tb %>% count(participant_id, run_timestamp, block_idx) %>% filter(n > 1)
-    check(nrow(dup) == 0L, "no duplicate tracker-block rows")
-    j <- blocks %>% left_join(tb, by = c("participant_id", "run_timestamp", "block_idx"), suffix = c("", ".tb"))
-    tag <- sprintf("participant %s block %s %s", j$participant_id, j$block_idx, j$block)
+    tb$part <- as.integer(tb$part)
+    check(!any(tb$block %in% design$calibration_block), "no tracker-block row (EDF) for CALIBRATION")
+    dup <- tb %>% count(participant_id, run_timestamp, block_idx, part) %>% filter(n > 1)
+    check(nrow(dup) == 0L, "no duplicate tracker-block rows (one per part)")
+    j <- blocks %>% left_join(tb, by = c("participant_id", "run_timestamp", "block_idx", "part"), suffix = c("", ".tb"))
+    tag <- sprintf("participant %s block %s %s part %s", j$participant_id, j$block_idx, j$block, j$part)
     check(all(!is.na(j$block.tb)) && all(j$block.tb == j$block, na.rm = TRUE),
-          "one tracker-block row per exported block (same block name)", tag[is.na(j$block.tb) | j$block.tb != j$block])
+          "one tracker-block row (EDF) per exported part of every condition (same block name)",
+          tag[is.na(j$block.tb) | j$block.tb != j$block])
     tracked_blocks <- j$mode != "none"
     exp_status <- unname(unlist(design$edf_transfer_ok)[j$mode])
     check(all(!tracked_blocks | (!is.na(j$edf_transfer_status) & j$edf_transfer_status == exp_status)),
@@ -443,25 +509,28 @@ if (check(file.exists(tb_path), "data_virus_tracker_blocks.csv exists")) {
     check(all(!tracked_blocks | (!is.na(j$edf_local_path) & basename(j$edf_local_path) == j$edf)),
           "trial rows name the block's EDF file",
           tag[tracked_blocks & (is.na(j$edf_local_path) | basename(j$edf_local_path) != j$edf)])
-    check(all(!tracked_blocks | num(j$n_trials_recorded) == j$n_rows), "trials recorded == trial rows per block",
+    check(all(!tracked_blocks | num(j$n_trials_recorded) == j$n_rows), "trials recorded == trial rows per part",
           tag[tracked_blocks & num(j$n_trials_recorded) != j$n_rows])
     hosts <- tb %>% filter(!is.na(edf_host_name) & edf_host_name != "")
     check(all(grepl("^[A-Za-z0-9_]{1,8}$", hosts$edf_host_name)), "Host PC EDF names <= 8 characters [A-Za-z0-9_]")
     check(!anyDuplicated(hosts$edf_host_name), "Host PC EDF names unique (reruns never overwrite)")
     check(all(num(tb$blocking_calls_in_window) == 0), "no blocking tracker call inside a response window")
-    first_of_launch <- tb %>% group_by(participant_id, run_timestamp) %>% slice_min(block_idx, n = 1) %>% ungroup()
+    first_of_launch <- tb %>% arrange(block_idx, part) %>% group_by(participant_id, run_timestamp) %>%
+      slice_head(n = 1) %>% ungroup()
     check(all(first_of_launch$calibration_done == "1" | first_of_launch$et_mode %in% c("dummy", "none")),
-          "calibration + validation at the start of every launch")
-    extra <- tb %>% anti_join(blocks, by = c("participant_id", "run_timestamp", "block_idx"))
+          "calibration + validation at the first eye-tracked part of every launch (part 1 of the first condition)")
+    extra <- tb %>% anti_join(blocks, by = c("participant_id", "run_timestamp", "block_idx", "part"))
     if (nrow(extra)) {
-      info("%d block(s) started but not exported (launch ended early; run again with --block): %s", nrow(extra),
-           paste(sprintf("p%d %s %s (%s trials recorded, EDF %s)", extra$participant_id, extra$run_timestamp,
-                         extra$block, extra$n_trials_recorded, extra$edf_transfer_status), collapse = "; "))
-      rerun <- extra %>% semi_join(d, by = c("participant_id", "block"))
-      check(nrow(rerun) == nrow(extra), "every unexported block was run again in a later launch")
+      info("%d part(s) started but not exported (launch ended early; run again with --block [--part]): %s",
+           nrow(extra),
+           paste(sprintf("p%d %s %s part %s (%s trials recorded, EDF %s)", extra$participant_id, extra$run_timestamp,
+                         extra$block, extra$part, extra$n_trials_recorded, extra$edf_transfer_status),
+                 collapse = "; "))
+      rerun <- extra %>% semi_join(d, by = c("participant_id", "block", "part"))
+      check(nrow(rerun) == nrow(extra), "every unexported part was run again in a later launch")
     }
     val <- tb %>% filter(!is.na(validation_avg_err_deg)) %>%
-      transmute(participant_id, run_timestamp, block_idx, block, avg = num(validation_avg_err_deg),
+      transmute(participant_id, run_timestamp, block_idx, block, part, avg = num(validation_avg_err_deg),
                 max = num(validation_max_err_deg), drift = drift_check_status)
     if (nrow(val)) {
       print(as.data.frame(val), row.names = FALSE)
@@ -469,7 +538,7 @@ if (check(file.exists(tb_path), "data_virus_tracker_blocks.csv exists")) {
       if (nrow(bad)) warn(sprintf("%d validation(s) above the recommended avg < 0.5 / max < 1.0 deg (not enforced)", nrow(bad)))
     }
   } else {
-    check(all(blocks$mode == "none"), "tracker-block rows present")
+    check(nrow(blocks) == 0L, "tracker-block rows present for the condition parts")
   }
 }
 
@@ -581,7 +650,7 @@ if (exists("tb") && nrow(tb) && "calibration_area_proportion" %in% names(tb)) {
 
 # ---------------------------------------------------------------------------
 section("Report only: RT200 rule, timeouts, ignored presses, readout delay, accuracy")
-rep <- d %>% group_by(participant_id, block_idx, block) %>%
+rep <- d %>% group_by(participant_id, block_idx, block, part) %>%
   summarise(n = n(), timeouts = sum(response == "TIMEOUT"),
             accuracy = round(mean(correct == "TRUE"), 3),
             answered_lt_200ms = sum(!is.na(rt_s) & rt_s < 0.200),
