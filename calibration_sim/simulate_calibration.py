@@ -46,7 +46,7 @@ import questplus_np as q  # noqa: E402
 FITS = Path(__file__).resolve().parent / "fitted_participants.npz"
 WARMUP = 20
 WARMUP_DELTAS = np.round(np.linspace(0.20, 0.08, WARMUP) * q.N_DOTS) / q.N_DOTS
-N_CHECKPOINTS = (300, 400, 500)
+N_CHECKPOINTS = (300, 380, 400, 500)
 LEARNING_MAX_BOOST = 0.6
 LEARNING_TAU = 60.0
 HARD, EASY = 0.65, 0.95

@@ -248,6 +248,13 @@ def session_block(pid, block_idx, pilot=False):
     return cfg
 
 
+def trial_config(cfg, trial_number):
+    """The configuration run_experiment passes for this trial (its run's border and number)."""
+    if not task.has_runs(cfg):
+        return cfg
+    return task.run_config(cfg, (trial_number - 1) // cfg["RUN_N_TRIALS"] + 1)
+
+
 def fake_dots(n, prop, center, radius):
     n_black = int(round(n * prop))
     return [], n_black, n - n_black
@@ -285,7 +292,8 @@ class TaskIntegrationTests(unittest.TestCase):
             stack.enter_context(patch.object(pygame.event, "get", side_effect=pygame_events or (lambda: [])))
             stack.enter_context(patch.object(task, "quit_clean", side_effect=SystemExit))
             row = task.run_single_trial(None, timing, None, (0, 0), {}, task.key_mapping_for_participant(pid),
-                                       cfg, state, 10, trial_number, 301, run_timestamp, timing)
+                                       trial_config(cfg, trial_number), state, 10, trial_number, 301,
+                                       run_timestamp, timing)
         return row, state
 
     def test_bug_reproduction_and_post_flip_press_is_preserved(self):
@@ -306,39 +314,53 @@ class TaskIntegrationTests(unittest.TestCase):
                 self.assertGreaterEqual(row["response_readout_delay_s"], 0)
 
     def test_both_mappings_and_every_block_type_record_design_fields(self):
-        for pid in (1, 2, 7, 36):
-            for block_idx in (1, 2, 3, 4, 5, 14, 15):
-                with self.subTest(pid=pid, block=block_idx):
+        for pid in (1, 2, 7, 48):
+            for block_idx, trial_number in [(1, 1)] + [(b, t) for b in (2, 3, 4, 5) for t in (1, 51)]:
+                with self.subTest(pid=pid, block=block_idx, trial=trial_number):
                     cfg = session_block(pid, block_idx)
                     state = task.prepare_block_state(cfg, calibration=CAL)
-                    plan = dict(state["trial_plan"][0])
+                    plan = dict(state["trial_plan"][trial_number - 1])
                     km = task.key_mapping_for_participant(pid)
+                    alloc = task.counterbalance_allocation_for_participant(pid)
                     key = km["key_black_name"] if plan["stimulus"] == "BLACK" else km["key_white_name"]
                     timing = FakeTiming([event(key, 1000.1)])
-                    row, state = self.run_trial(timing, pid, block_idx, state=state, patch_stimulus=False)
+                    row, state = self.run_trial(timing, pid, block_idx, trial_number=trial_number, state=state,
+                                                patch_stimulus=False)
                     btype = task.block_type(cfg)
                     self.assertTrue(row["correct"])
                     self.assertEqual(row["stimulus"], plan["stimulus"])
                     self.assertEqual(row["trial_deadline_s"], 5.0)
                     self.assertEqual(timing.frames[0][1], 5000)
-                    self.assertEqual(row["keymap_flip"], pid % 2 == 0)
+                    self.assertEqual(row["keymap_flip"], alloc["key_flip"])
                     self.assertEqual(row["block_type"], btype)
-                    self.assertEqual(row["counterbalance_row"], (pid - 1) % 36 + 1)
+                    self.assertEqual(row["counterbalance_row"], (pid - 1) % 48 + 1)
+                    self.assertEqual(row["block_order"], alloc["block_order_str"])
                     self.assertEqual(row["auto_on"], int(cfg["AUTOMATION_ON"]))
                     self.assertEqual(abs(row["n_vblack"] - 1800), round(row["delta_used"] * 3600))
-                    if btype == "RUN":
-                        self.assertEqual(row["run_type"], cfg["RUN_TYPE"])
-                        self.assertEqual(row["border_colour"], cfg["BORDER_COLOUR_NAME"])
+                    if btype == "CALIBRATION":
+                        for field in ("condition", "run_idx", "border_colour", "start_difficulty"):
+                            self.assertIsNone(row[field])
+                        self.assertEqual(set(timing.borders), {None})
+                    else:
+                        # Both conditions with and without the aid: border and level follow the run.
+                        start = alloc["start_difficulties"][block_idx - 2]
+                        level = start if trial_number == 1 else {"hard": "easy", "easy": "hard"}[start]
+                        name, colour = alloc["colour_mapping"][level]
+                        self.assertEqual(row["condition"], cfg["name"].lower())
+                        self.assertEqual(row["start_difficulty"], start)
+                        self.assertEqual(row["run_idx"], 1 if trial_number == 1 else 2)
+                        self.assertEqual(row["difficulty"], level)
+                        self.assertEqual(row["border_colour"], name)
+                        self.assertEqual(set(timing.borders), {colour})
+                        self.assertEqual(row["delta_used"], CAL[f"delta_{level}"])
+                    if btype == "AIDED":
                         self.assertEqual(row["aid_correct"], plan["aid_correct_planned"])
                         self.assertEqual(row["aid_label"] == row["stimulus"], plan["aid_correct_planned"])
-                        self.assertEqual(row["delta_used"], CAL[f"delta_{plan['difficulty']}"])
                         self.assertTrue(timing.frames[0][0]["visible"])
                         self.assertEqual(row["aid_onset_ms_rel"], 0)
-                        self.assertEqual(set(timing.borders), {cfg["BORDER_COLOUR"]})
                     else:
                         self.assertIsNone(row["aid_label"])
                         self.assertIsNone(row["aid_onset_ms_rel"])
-                        self.assertEqual(set(timing.borders), {None})
                     if btype == "CALIBRATION":
                         self.assertEqual(row["qp_is_warmup"], 1)
                         self.assertEqual(row["delta_used"], .2)
@@ -520,7 +542,7 @@ class BlockAndSessionTests(unittest.TestCase):
         with ExitStack() as stack:
             self.block_patches(stack, timing)
             for t in range(cfg["N_TRIALS"]):
-                rows.append(task.run_single_trial(None, timing, None, (0, 0), {}, km, cfg, state,
+                rows.append(task.run_single_trial(None, timing, None, (0, 0), {}, km, trial_config(cfg, t + 1), state,
                                                   cfg["N_TRIALS"] - t, t + 1, t + 1, "20270301_100000", timing))
         return rows, state
 
@@ -540,7 +562,7 @@ class BlockAndSessionTests(unittest.TestCase):
             self.assertEqual(r["qp_delta_chosen"], r["delta_used"])
             self.assertIn(round(r["delta_used"] * 3600), domain)
             self.assertEqual(abs(r["n_vblack"] - 1800), round(r["delta_used"] * 3600))
-        self.assertEqual(Counter(r["stimulus"] for r in rows), {"BLACK": 210, "WHITE": 210})
+        self.assertEqual(Counter(r["stimulus"] for r in rows), {"BLACK": 200, "WHITE": 200})
         with tempfile.TemporaryDirectory() as td:
             cfg["block_idx"] = 1
             cal = task.write_calibration_summary(td, 3, "20270301_100000", cfg, state)
@@ -560,52 +582,81 @@ class BlockAndSessionTests(unittest.TestCase):
             self.assertEqual(summary["qp_prior"], "calibration_prior.json")
             self.assertEqual(int(summary["n_fit_trials"]), task.CALIBRATION_FIT_TRIALS)
 
-    def test_aided_runs_deliver_the_planned_aid_accuracy_and_border(self):
-        for block_idx in (3, 4, 5):
+    def test_aided_blocks_deliver_the_planned_aid_accuracy_and_borders(self):
+        expected = {"shared": (130, 190), "independent": (160, 160), "complementary": (190, 130)}
+        for block_idx in (2, 3, 4, 5):
             cfg = session_block(8, block_idx)
-            with self.subTest(run_type=cfg["RUN_TYPE"]):
+            if not task.is_aided_block(cfg):
+                continue
+            with self.subTest(condition=cfg["CONDITION"]):
                 timing = ObserverTiming(task.key_mapping_for_participant(8), seed=block_idx)
                 rows, _ = self.run_block(cfg, timing)
-                hard_expected, easy_expected = task.aid_correct_counts(cfg["RUN_TYPE"], cfg["RUN_OCCURRENCE"], 100)
                 cells = Counter((r["difficulty"], r["aid_correct"]) for r in rows)
-                self.assertEqual((cells[("hard", True)], cells[("easy", True)]), (hard_expected, easy_expected))
-                self.assertEqual(sum(r["aid_correct"] for r in rows), 80)
-                self.assertEqual(set(Counter((r["difficulty"], r["stimulus"]) for r in rows).values()), {25})
-                for r in rows:
+                self.assertEqual((cells[("hard", True)], cells[("easy", True)]), expected[cfg["CONDITION"]])
+                self.assertEqual(sum(r["aid_correct"] for r in rows), 320)
+                self.assertEqual(set(Counter((r["run_idx"], r["stimulus"]) for r in rows).values()), {25})
+                colours = {}
+                for t, r in enumerate(rows):
                     self.assertEqual(r["aid_correct"], r["aid_correct_planned"])
                     self.assertEqual(r["aid_label"] == r["stimulus"], r["aid_correct"])
                     self.assertEqual(r["delta_used"], CAL[f"delta_{r['difficulty']}"])
-                    self.assertEqual(r["border_colour"], cfg["BORDER_COLOUR_NAME"])
-                    self.assertEqual(r["run_idx"], block_idx - 2)
-                self.assertEqual(set(timing.borders), {cfg["BORDER_COLOUR"]})
+                    self.assertEqual(r["run_idx"], t // 50 + 1)
+                    colours.setdefault(r["difficulty"], set()).add(r["border_colour"])
+                self.assertEqual({d: {name for name, _ in [cfg["COLOUR_MAPPING"][d]]} for d in colours}, colours)
+                self.assertEqual(set(timing.borders), {colour for _, colour in task.RUN_BORDER_COLOURS})
 
     def test_manual_block_masks_aid_and_writes_check_summary(self):
-        cfg = session_block(4, 2)
-        timing = ObserverTiming(task.key_mapping_for_participant(4), seed=9)
+        cfg = session_block(1, 2)
+        self.assertEqual(cfg["name"], "MANUAL")
+        timing = ObserverTiming(task.key_mapping_for_participant(1), seed=9)
         rows, _ = self.run_block(cfg, timing)
+        self.assertEqual(len(rows), 400)
         self.assertTrue(all(r["aid_label"] is None and r["auto_on"] == 0 for r in rows))
         self.assertEqual({p["mode"] for p, _, _ in timing.frames}, {"masked"})
         self.assertEqual(Counter((r["difficulty"], r["stimulus"]) for r in rows),
-                         {("hard", "BLACK"): 25, ("hard", "WHITE"): 25, ("easy", "BLACK"): 25, ("easy", "WHITE"): 25})
+                         {("hard", "BLACK"): 100, ("hard", "WHITE"): 100, ("easy", "BLACK"): 100, ("easy", "WHITE"): 100})
         with tempfile.TemporaryDirectory() as td:
-            summary = task.write_manual_check_summary(td, 4, "20270301_100000", cfg, rows, CAL)
+            summary = task.write_manual_check_summary(td, 1, "20270301_100000", cfg, rows, CAL)
             self.assertEqual([s["difficulty"] for s in summary], ["hard", "easy"])
-            self.assertEqual([s["n_trials"] for s in summary], [50, 50])
+            self.assertEqual([s["n_trials"] for s in summary], [200, 200])
             self.assertEqual([s["delta_used"] for s in summary], [CAL["delta_hard"], CAL["delta_easy"]])
-            self.assertEqual(len(list(Path(td).glob("*_b02_MANUAL_PRE_MANUAL_CHECK.csv"))), 1)
+            self.assertEqual(len(list(Path(td).glob("*_b02_MANUAL_CHECK.csv"))), 1)
 
-    def run_session(self, workdir, argv, pid=5, run_ts="20270301_100000"):
-        """run_experiment() for a pilot session with screens stubbed out."""
+    def run_session(self, workdir, argv, pid=5, run_ts="20270301_100000", quit_at_run=None):
+        """
+        run_experiment() (or --propensity) for a pilot session with screens stubbed
+        out. Returns the screens shown, in order; ``quit_at_run`` = (block, run)
+        quits at that run's start screen.
+        """
         args = task.parse_cli_args(argv)
         def fake_display(allow_no_vsync=False):
             info = task.display_timing.DisplayInfo(task.display_timing.SYNC_DUMMY, driver="dummy")
             task.set_display_info(info)
             return pygame.Surface((1280, 720)), info
         timing = ObserverTiming(task.key_mapping_for_participant(pid), seed=pid)
-        intros = []
+        shown = []
         def intro(screen, clock, fonts, cfg, *keys):
-            intros.append((cfg["name"], cfg["SHOW_FULL_INTRO"], cfg.get("BORDER_COLOUR")))
-            task.set_active_border(cfg.get("BORDER_COLOUR") if task.is_run_block(cfg) else None)
+            shown.append(("intro", cfg["name"], cfg["SHOW_FULL_INTRO"]))
+            self.assertIsNone(task.ACTIVE_BORDER_COLOUR)
+        def run_start(screen, font, run_cfg):
+            shown.append(("run", run_cfg["name"], run_cfg["RUN_IDX"]))
+            self.assertEqual(task.ACTIVE_BORDER_COLOUR, run_cfg["BORDER_COLOUR"])
+            if quit_at_run == (run_cfg["name"], run_cfg["RUN_IDX"]):
+                task.quit_clean()
+        def fixation(*a):
+            shown.append(("fixation", task.ACTIVE_BORDER_COLOUR))
+        def block_complete(*a, **k):
+            shown.append(("complete", a[3]))
+            self.assertIsNone(task.ACTIVE_BORDER_COLOUR)
+        def slider(**k):
+            shown.append(("slider", k["question"]))
+            self.assertIsNone(task.ACTIVE_BORDER_COLOUR)
+            return 70
+        def questionnaire_intro(*a, **k):
+            shown.append(("questionnaire", k.get("title", task.TRUST_INTRO_TITLE)))
+        def likert(screen, clock, font, item, **k):
+            shown.append(("likert", item.get("key")))
+            return 4
         cwd = os.getcwd()
         os.chdir(workdir)
         try:
@@ -620,11 +671,12 @@ class BlockAndSessionTests(unittest.TestCase):
                     ("load_ui_fonts", lambda: dict.fromkeys(("title", "body", "body_bold", "small", "aid_label", "aid"))),
                     ("run_participant_number_screen", lambda *a: {"participant": pid}),
                     ("show_block_intro", intro),
-                    ("fixation_cross_screen", lambda *a: None),
-                    ("show_block_complete_screen", lambda *a, **k: None),
-                    ("run_slider_question_screen", lambda **k: 70),
-                    ("run_likert_question", lambda *a, **k: 4),
-                    ("run_questionnaire_intro_screen", lambda **k: None),
+                    ("draw_run_start_screen_state", run_start),
+                    ("fixation_cross_screen", fixation),
+                    ("show_block_complete_screen", block_complete),
+                    ("run_slider_question_screen", slider),
+                    ("run_likert_question", likert),
+                    ("run_questionnaire_intro_screen", questionnaire_intro),
                     ("draw_center_lines", lambda *a, **k: None),
                     ("wait_for_keypress", lambda *a, **k: None),
                 ):
@@ -633,12 +685,15 @@ class BlockAndSessionTests(unittest.TestCase):
                 stack.enter_context(patch.object(pygame.display, "set_caption"))
                 stack.enter_context(patch.object(pygame.event, "set_grab"))
                 stack.enter_context(patch.object(pygame.mouse, "set_visible"))
-                with self.assertRaises(SystemExit):
-                    task.run_experiment(args, timing)
+                if args.propensity:
+                    task.run_propensity_only(args)
+                else:
+                    with self.assertRaises(SystemExit):
+                        task.run_experiment(args, timing)
         finally:
             os.chdir(cwd)
             task.set_active_border(None)
-        return intros
+        return shown
 
     def collate(self, source, dest, *extra):
         return subprocess.run([shutil.which("Rscript"), str(ROOT / "collate_data.R"), str(source), str(dest), *extra],
@@ -647,28 +702,58 @@ class BlockAndSessionTests(unittest.TestCase):
     def test_pilot_session_end_to_end_with_resume_and_collation(self):
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
-            intros = self.run_session(td, ["--pilot"])
+            shown = self.run_session(td, ["--pilot"])
             out = td / "output"
             ts = "20270301_100000_PILOT"
-            self.assertEqual([name for name, _, _ in intros], list(task.SESSION_BLOCK_NAMES))
-            full = {name: flag for name, flag, _ in intros}
-            self.assertTrue(full["CALIBRATION"] and full["RUN01"])
-            self.assertFalse(full["MANUAL_PRE"] or full["RUN02"] or full["MANUAL_POST"])
+            order = list(task.counterbalance_allocation_for_participant(5)["block_order"])
+            self.assertEqual([x[1] for x in shown if x[0] == "intro"], ["CALIBRATION"] + order)
+            full = {name: flag for kind, name, flag in (x for x in shown if x[0] == "intro")}
+            aided = [name for name in order if name in task.AIDED_BLOCK_NAMES]
+            self.assertEqual([name for name in full if full[name]], ["CALIBRATION", aided[0]])
             with (out / f"results_p005_{ts}_b00_ALL.csv").open() as f:
                 rows = list(csv.DictReader(f))
             pilot = task.PILOT_SETTINGS
             n_cal = pilot["CALIBRATION_WARMUP_TRIALS"] + pilot["CALIBRATION_FIT_TRIALS"]
-            self.assertEqual(len(rows), n_cal + 2 * pilot["MANUAL_N_TRIALS"] + 12 * pilot["RUN_N_TRIALS"])
+            n_block = task.RUNS_PER_BLOCK * pilot["RUN_N_TRIALS"]
+            self.assertEqual(len(rows), n_cal + 4 * n_block)
             self.assertEqual({r["pilot"] for r in rows}, {"1"})
             self.assertEqual({r["run_timestamp"] for r in rows}, {ts})
             self.assertTrue((out / f"calibration_p005_{ts}_PF.csv").exists())
-            self.assertEqual(len(list(out.glob(f"results_p005_{ts}_b*_MANUAL_*_MANUAL_CHECK.csv"))), 2)
-            run_rows = [r for r in rows if r["block_type"] == "RUN"]
-            self.assertEqual(sum(r["aid_correct"] == "True" for r in run_rows), 12 * 8)
-            self.assertEqual({r["block_idx"] for r in rows if r["block"] == "RUN05"}, {"7"})
+            self.assertEqual(len(list(out.glob(f"results_p005_{ts}_b*_MANUAL_CHECK.csv"))), 1)
+            aided_rows = [r for r in rows if r["block_type"] == "AIDED"]
+            self.assertEqual(sum(r["aid_correct"] == "True" for r in aided_rows), 3 * 64)
+            for block_idx, name in enumerate(order, start=2):
+                self.assertEqual({r["block_idx"] for r in rows if r["block"] == name}, {str(block_idx)})
 
-            # A resumed launch reloads the saved calibration ...
-            self.run_session(td, ["--pilot", "--start-block", "MANUAL_POST"], run_ts="20270301_120000")
+            # Screens: one run screen per run with the new border already on, a fixation cross
+            # before every trial in that border, and end-of-block questions without a border.
+            self.assertEqual([x[1:] for x in shown if x[0] == "run"],
+                             [(name, i) for name in order for i in range(1, 9)])
+            fixations = [x[1] for x in shown if x[0] == "fixation"]
+            colour_of = {name: rgb for name, rgb in task.RUN_BORDER_COLOURS}
+            self.assertEqual(fixations, [colour_of.get(r["border_colour"]) for r in rows])
+            first = [i for i, x in enumerate(shown) if x[0] in ("questionnaire", "intro")][:2]
+            self.assertEqual(shown[first[0]], ("questionnaire", "ABOUT YOU"))    # before the first block
+            self.assertEqual([x[1] for x in shown if x[0] == "questionnaire"],
+                             ["ABOUT YOU"] + 3 * [task.TRUST_INTRO_TITLE])
+            self.assertEqual([x[1] for x in shown if x[0] == "likert"][:6], [i["key"] for i in task.PROPENSITY_ITEMS])
+            with (out / f"results_p005_{ts}_b00_POSTBLOCK_SLIDERS_ALL.csv").open() as f:
+                sliders_out = list(csv.DictReader(f))
+            mapping = task.counterbalance_allocation_for_participant(5)["colour_mapping"]
+            difficulty_of = {name: d for d, (name, _) in mapping.items()}
+            for name in ["CALIBRATION"] + order:
+                items = [(r["question_key"], r["border_colour"], r["difficulty"]) for r in sliders_out if r["block"] == name]
+                if name in task.AIDED_BLOCK_NAMES:
+                    self.assertEqual(items, [
+                        ("perc_auto_correct", "", ""),
+                        ("perc_auto_correct_blue", "skyblue", difficulty_of["skyblue"]),
+                        ("perc_auto_correct_orange", "vermillion", difficulty_of["vermillion"])])
+                else:
+                    self.assertEqual(items, [("perc_self_correct", "", "")])
+
+            # A resumed launch reloads the saved calibration, does not ask the propensity items again ...
+            resumed_shown = self.run_session(td, ["--pilot", "--start-block", order[3]], run_ts="20270301_120000")
+            self.assertNotIn(("questionnaire", "ABOUT YOU"), resumed_shown)
             ts2 = "20270301_120000_PILOT"
             with (out / f"results_p005_{ts2}_b00_ALL.csv").open() as f:
                 resumed = list(csv.DictReader(f))
@@ -676,10 +761,10 @@ class BlockAndSessionTests(unittest.TestCase):
                 pf = next(csv.DictReader(f))
             self.assertEqual({r["calibration_source"] for r in resumed}, {"file"})
             self.assertEqual({float(r["delta_easy"]) for r in resumed}, {float(pf["delta_easy"])})
-            self.assertEqual({r["block_idx"] for r in resumed}, {"15"})
+            self.assertEqual({r["block_idx"] for r in resumed}, {"5"})
             # ... and continues the session's global_trial numbering.
             self.assertEqual([int(r["global_trial"]) for r in resumed],
-                             list(range(len(rows) - pilot["MANUAL_N_TRIALS"] + 1, len(rows) + 1)))
+                             list(range(len(rows) - n_block + 1, len(rows) + 1)))
             self.assertEqual([int(r["global_trial"]) for r in rows], list(range(1, len(rows) + 1)))
             self.assertTrue((out / f"results_p005_{ts2}_DISPLAY_CHECK.csv").exists())
 
@@ -692,7 +777,7 @@ class BlockAndSessionTests(unittest.TestCase):
             self.assertIn("No complete trial exports", run.stderr)
             run = self.collate(out, dest, "--include-pilot")
             self.assertNotEqual(run.returncode, 0)
-            self.assertIn("p5 MANUAL_POST", run.stderr)
+            self.assertIn(f"p5 {order[3]}", run.stderr)
             for path in out.glob(f"*{ts2}*"):
                 path.unlink()
             run = self.collate(out, dest, "--include-pilot")
@@ -701,19 +786,22 @@ class BlockAndSessionTests(unittest.TestCase):
                 collated = list(csv.DictReader(f))
             self.assertEqual(len(collated), len(rows))
             for before, after in zip(rows, collated):
-                for field in ("rt_s", "stimulus_onset_s", "response_timestamp_s", "delta_used", "run_type"):
+                for field in ("rt_s", "stimulus_onset_s", "response_timestamp_s", "delta_used", "condition",
+                              "run_idx", "border_colour", "start_difficulty"):
                     self.assertEqual(after[field], before[field] if before[field] != "" else "NA")
             counts = {}
             for name in ("data_complementarity.csv", "data_complementarity_sliders_all.csv",
-                         "data_complementarity_postrun_all.csv", "data_complementarity_calibration.csv",
+                         "data_complementarity_trust_all.csv", "data_complementarity_calibration.csv",
+                         "data_complementarity_propensity.csv",
                          "data_complementarity_display_checks.csv", "input_manifest.csv", "source_checksums.csv"):
                 with (dest / name).open() as f:
                     counts[name] = len(list(csv.DictReader(f)))
             self.assertEqual(counts["data_complementarity.csv"], len(rows))
-            self.assertEqual(counts["data_complementarity_sliders_all.csv"], 3 + 12 * 2)
-            self.assertEqual(counts["data_complementarity_postrun_all.csv"], 12 * len(task.QUESTION_ITEMS))
+            self.assertEqual(counts["data_complementarity_sliders_all.csv"], 2 + 3 * 3)
+            self.assertEqual(counts["data_complementarity_trust_all.csv"], 3 * len(task.QUESTION_ITEMS))
+            self.assertEqual(counts["data_complementarity_propensity.csv"], len(task.PROPENSITY_ITEMS))
             self.assertEqual(counts["data_complementarity_calibration.csv"], 1)
-            self.assertEqual(counts["input_manifest.csv"], 5)
+            self.assertEqual(counts["input_manifest.csv"], 6)
             self.assertEqual(counts["data_complementarity_display_checks.csv"], 1)
             self.assertEqual({r["display_sync"] for r in collated}, {"dummy_driver"})
             self.assertEqual({r["correct"] for r in collated} | {"TRUE", "FALSE"}, {"TRUE", "FALSE"})
@@ -727,6 +815,84 @@ class BlockAndSessionTests(unittest.TestCase):
             run = self.collate(out, dest, "--include-pilot")
             self.assertNotEqual(run.returncode, 0)
             self.assertIn("Mismatched run", run.stderr)
+
+    def test_block_file_is_saved_after_every_run(self):
+        """Quitting at the start of run 3 leaves runs 1 and 2 in the block file, and nothing in the exports."""
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            order = task.counterbalance_allocation_for_participant(6)["block_order"]
+            self.run_session(td, ["--pilot"], pid=6, quit_at_run=(order[0], 3))
+            ts = "20270301_100000_PILOT"
+            with (td / "output" / f"results_p006_{ts}_b02_{order[0]}.csv").open() as f:
+                saved = list(csv.DictReader(f))
+            self.assertEqual([r["run_idx"] for r in saved], ["1"] * 10 + ["2"] * 10)
+            with (td / "output" / f"results_p006_{ts}_b00_ALL.csv").open() as f:
+                self.assertEqual({r["block"] for r in csv.DictReader(f)}, {"CALIBRATION"})
+
+    def read_propensity(self, workdir):
+        out = []
+        for path in sorted((Path(workdir) / "output").glob("*_PROPENSITY.csv")):
+            with path.open() as f:
+                out.append((path.name, list(csv.DictReader(f))))
+        return out
+
+    def test_propensity_questionnaire_is_separate_and_asked_once(self):
+        with tempfile.TemporaryDirectory() as td:
+            shown = self.run_session(td, ["--propensity"], pid=7)
+            self.assertEqual(shown, [("questionnaire", "ABOUT YOU")]
+                             + [("likert", item["key"]) for item in task.PROPENSITY_ITEMS])
+            (name, rows), = self.read_propensity(td)
+            self.assertEqual(name, "results_p007_20270301_100000_PROPENSITY.csv")
+            self.assertEqual(os.listdir(Path(td) / "output"), [name])     # no display check, no other file
+            self.assertEqual(list(rows[0]), ["participant_id", "run_timestamp", "pilot", "item_idx", "item_key",
+                                             "question", "response", "reverse_scored", "response_scored"])
+            self.assertEqual([(r["item_idx"], r["item_key"], r["reverse_scored"], r["response"], r["response_scored"])
+                              for r in rows],
+                             [("1", "ptt_usually_trust", "0", "4", "4"), ("2", "ptt_distrust", "1", "4", "2"),
+                              ("3", "ptt_rely", "0", "4", "4"), ("4", "ptt_tendency", "0", "4", "4"),
+                              ("5", "ptt_easy", "0", "4", "4"), ("6", "ptt_little_knowledge", "0", "4", "4")])
+            self.assertEqual({r["pilot"] for r in rows}, {"0"})
+
+            # A pilot session does not count the non-pilot answers ...
+            asked = ("questionnaire", "ABOUT YOU")
+            self.assertIn(asked, self.run_session(td, ["--pilot"], pid=7, run_ts="20270301_110000"))
+            # ... but does not ask twice, and single blocks never ask.
+            first = task.counterbalance_allocation_for_participant(7)["block_order"][0]
+            self.assertNotIn(asked, self.run_session(td, ["--pilot"], pid=7, run_ts="20270301_120000",
+                                                     quit_at_run=(first, 1)))
+            self.assertNotIn(asked, self.run_session(td, ["--pilot", "--block", "CALIBRATION"], pid=8))
+            self.assertEqual([name for name, _ in self.read_propensity(td)],
+                             ["results_p007_20270301_100000_PROPENSITY.csv",
+                              "results_p007_20270301_110000_PILOT_PROPENSITY.csv"])
+
+    def test_propensity_launch_needs_no_native_keyboard(self):
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(sys, "argv", ["virus_task.py", "--propensity"]))
+            for name in ("init", "quit"):
+                stack.enter_context(patch.object(pygame, name))
+            stack.enter_context(patch.object(pygame.key, "set_repeat"))
+            keyboard = stack.enter_context(patch.object(task, "PsychtoolboxKeyboard"))
+            only = stack.enter_context(patch.object(task, "run_propensity_only"))
+            task.main()
+        only.assert_called_once()
+        keyboard.assert_not_called()
+
+    def test_only_calibration_has_a_begin_screen(self):
+        """The conditions go from their slides straight to the screen of run 1."""
+        for block_idx in range(1, 6):
+            for full in (True, False):
+                cfg = session_block(1, block_idx)
+                cfg["SHOW_FULL_INTRO"] = full
+                calls = []
+                with ExitStack() as stack:
+                    for name in ("run_instructions", "run_block_instructions", "draw_begin_block_screen_state",
+                                 "flip_display", "wait_for_keypress"):
+                        stack.enter_context(patch.object(
+                            task, name, side_effect=lambda *a, _name=name, **k: calls.append(_name)))
+                    task.show_block_intro(None, None, dict.fromkeys(("title", "body", "body_bold")), cfg, "D", "J")
+                self.assertEqual(calls, (["run_instructions"] if full else []) + ["run_block_instructions"]
+                                 + (["draw_begin_block_screen_state", "flip_display", "wait_for_keypress"]
+                                    if block_idx == 1 else []))
 
 
 class NativeAdapterContractTests(unittest.TestCase):
@@ -824,7 +990,8 @@ class NativeAdapterContractTests(unittest.TestCase):
         for failure in (None, SystemExit(), ValueError("render failed"), rt.TimingError("queue failed")):
             ptb, calls = self.fake_ptb()
             with self.subTest(failure=failure), self.context(ptb), ExitStack() as stack:
-                stack.enter_context(patch.object(task, "parse_cli_args"))
+                stack.enter_context(patch.object(task, "parse_cli_args",
+                                                 return_value=types.SimpleNamespace(propensity=False)))
                 stack.enter_context(patch.object(pygame, "init"))
                 repeat = stack.enter_context(patch.object(pygame.key, "set_repeat"))
                 quit_mock = stack.enter_context(patch.object(pygame, "quit"))
@@ -841,89 +1008,147 @@ class NativeAdapterContractTests(unittest.TestCase):
 
 
 class DesignAndImportTests(unittest.TestCase):
-    def test_counterbalance_cycle_is_complete_and_repeats_every_36(self):
-        allocations = [task.counterbalance_allocation_for_participant(p) for p in range(1, 37)]
-        cells = [(a["run_order_idx"], a["colour_mapping_idx"], a["key_flip"]) for a in allocations]
-        expected = [(order, colour, flip) for order in range(6) for colour in range(3) for flip in (False, True)]
-        self.assertEqual(cells, expected)
-        self.assertEqual([a["counterbalance_row"] for a in allocations], list(range(1, 37)))
-        self.assertEqual(task.counterbalance_allocation_for_participant(37), allocations[0])
-        self.assertEqual(task.counterbalance_allocation_for_participant(72), allocations[-1])
+    ALLOCATIONS = [task.counterbalance_allocation_for_participant(p) for p in range(1, 49)]
+
+    def balance(self, *factors):
+        """Counts of each combination of the named factors over the 48 x 4 blocks of a cycle."""
+        counts = Counter()
+        for a in self.ALLOCATIONS:
+            for position, (condition, start) in enumerate(zip(a["block_order"], a["start_difficulties"])):
+                cell = {"condition": condition, "position": position, "start": start, "keys": a["key_flip"],
+                        "colours": a["colour_mapping_idx"],
+                        "start_colour": a["colour_mapping"][start][0]}
+                counts[tuple(cell[f] for f in factors)] += 1
+        return counts
+
+    def assert_balanced(self, factors, n_cells, n_each):
+        counts = self.balance(*factors)
+        self.assertEqual((len(counts), set(counts.values())), (n_cells, {n_each}), factors)
+
+    def test_condition_orders_form_latin_squares_and_repeat_every_48(self):
+        self.assertEqual(len(set(a["block_order"] for a in self.ALLOCATIONS[:24])), 24)
+        self.assertEqual([a["block_order"] for a in self.ALLOCATIONS[:24]],
+                         [a["block_order"] for a in self.ALLOCATIONS[24:]])
+        for start in range(0, 48, 4):
+            orders = [a["block_order"] for a in self.ALLOCATIONS[start:start + 4]]
+            for position in range(4):
+                self.assertEqual({o[position] for o in orders}, set(task.MAIN_BLOCK_NAMES))
+        self.assertEqual([a["counterbalance_row"] for a in self.ALLOCATIONS], list(range(1, 49)))
+        self.assertEqual(task.counterbalance_allocation_for_participant(49), self.ALLOCATIONS[0])
+        self.assertEqual(task.counterbalance_allocation_for_participant(96), self.ALLOCATIONS[-1])
         for pid in (1, 2):
             self.assertEqual(task.key_mapping_for_participant(pid)["flip"], pid == 2)
+        self.assert_balanced(("condition", "position"), 16, 12)
 
-    def test_run_sequences_rotate_without_back_to_back_repeats(self):
-        seen_first = Counter()
-        for pid in range(1, 37):
-            blocks = task.build_blocks_for_participant(pid)
-            runs = [b for b in blocks if task.is_run_block(b)]
-            sequence = [b["RUN_TYPE"] for b in runs]
-            self.assertEqual(len(sequence), 12)
-            self.assertEqual(Counter(sequence), {t: 4 for t in task.RUN_TYPE_ORDER})
-            self.assertTrue(all(a != b for a, b in zip(sequence, sequence[1:])), sequence)
-            for cycle in range(4):
-                self.assertEqual(set(sequence[3 * cycle:3 * cycle + 3]), set(task.RUN_TYPE_ORDER))
-            self.assertEqual([b["RUN_IDX"] for b in runs], list(range(1, 13)))
-            for run_type in task.RUN_TYPE_ORDER:
-                self.assertEqual([b["RUN_OCCURRENCE"] for b in runs if b["RUN_TYPE"] == run_type], [0, 1, 2, 3])
-            seen_first[sequence[0]] += 1
-        self.assertEqual(set(seen_first.values()), {12})
+    def test_keys_and_colours_are_crossed(self):
+        cells = [(a["key_flip"], a["colour_mapping_idx"]) for a in self.ALLOCATIONS]
+        self.assertEqual(Counter(cells), {(k, c): 12 for k in (False, True) for c in (1, 2)})
+        for start in range(0, 48, 4):              # once in every four participants
+            self.assertEqual(len(set(cells[start:start + 4])), 4)
+        for i in range(24):                        # each order has both key mappings
+            self.assertNotEqual(cells[i][0], cells[i + 24][0])
+        self.assert_balanced(("condition", "position", "keys", "colours"), 64, 3)
 
-    def test_colour_mapping_fixed_within_and_balanced_across_participants(self):
-        pairs = Counter()
-        for pid in range(1, 37):
-            runs = [b for b in task.build_blocks_for_participant(pid) if task.is_run_block(b)]
-            mapping = {}
-            for b in runs:
-                mapping.setdefault(b["RUN_TYPE"], set()).add((b["BORDER_COLOUR_NAME"], b["BORDER_COLOUR"]))
-            self.assertTrue(all(len(v) == 1 for v in mapping.values()))
-            colours = [next(iter(v))[0] for v in mapping.values()]
-            self.assertEqual(sorted(colours), ["skyblue", "vermillion", "yellow"])
-            pairs.update((t, next(iter(v))[0]) for t, v in mapping.items())
-        self.assertEqual(set(pairs.values()), {12})
+    def test_starting_difficulty_is_balanced_within_participants(self):
+        for a in self.ALLOCATIONS:
+            self.assertEqual(Counter(a["start_difficulties"]), {"hard": 2, "easy": 2})
+            self.assertIn(a["start_difficulties"], task.START_DIFFICULTY_PATTERNS)
+
+    def test_starting_difficulty_is_not_confounded_with_any_other_factor(self):
+        self.assert_balanced(("start",), 2, 96)
+        self.assert_balanced(("condition", "start"), 8, 24)
+        self.assert_balanced(("position", "start"), 8, 24)
+        self.assert_balanced(("keys", "start"), 4, 48)
+        self.assert_balanced(("colours", "start"), 4, 48)
+        self.assert_balanced(("start_colour", "start"), 4, 48)
+        self.assert_balanced(("condition", "position", "start"), 32, 6)
+        self.assert_balanced(("condition", "keys", "colours", "start"), 32, 6)
+        self.assert_balanced(("position", "keys", "colours", "start"), 32, 6)
+        self.assert_balanced(("condition", "position", "keys", "start"), 64, 3)
+        self.assert_balanced(("condition", "position", "colours", "start"), 64, 3)
+        # Which two conditions start hard: each of the six pairs 8 times.
+        pairs = Counter(frozenset(c for c, s in zip(a["block_order"], a["start_difficulties"]) if s == "hard")
+                        for a in self.ALLOCATIONS)
+        self.assertEqual((len(pairs), set(pairs.values())), (6, {8}))
+
+    def test_runs_alternate_difficulty_and_borders_mark_it(self):
+        for pid in range(1, 49):
+            alloc = self.ALLOCATIONS[pid - 1]
+            self.assertEqual({d: name for d, (name, _) in alloc["colour_mapping"].items()},
+                             {"hard": "skyblue", "easy": "vermillion"} if alloc["colour_mapping_idx"] == 1 else
+                             {"hard": "vermillion", "easy": "skyblue"})
+            for cfg, start in zip(task.build_blocks_for_participant(pid)[1:], alloc["start_difficulties"]):
+                other = {"hard": "easy", "easy": "hard"}[start]
+                for run_idx in range(1, 9):
+                    level = start if run_idx % 2 else other
+                    run = task.run_config(cfg, run_idx)
+                    self.assertEqual(task.run_difficulty(start, run_idx), level)
+                    self.assertEqual((run["RUN_IDX"], run["BORDER_COLOUR_NAME"], run["BORDER_COLOUR"]),
+                                     (run_idx,) + alloc["colour_mapping"][level])
+                self.assertIsNone(cfg["BORDER_COLOUR"])        # run_config never changes the block
 
     def test_run_schedules_have_exact_counts(self):
-        targets = {"shared": (.65, .95), "complementary": (.95, .65), "independent": (.80, .80)}
-        for n_trials in (100, task.PILOT_SETTINGS["RUN_N_TRIALS"]):
-            for run_type, (acc_hard, acc_easy) in targets.items():
-                with self.subTest(n=n_trials, run_type=run_type):
-                    totals = Counter()
-                    for occurrence in range(4):
-                        plan = task.build_run_schedule(run_type, occurrence, n_trials, rng=random.Random(occurrence))
-                        cells = Counter((t["difficulty"], t["aid_correct_planned"]) for t in plan)
-                        self.assertEqual(len(plan), n_trials)
-                        self.assertEqual(cells[("hard", True)] + cells[("hard", False)], n_trials // 2)
-                        self.assertEqual(cells[("hard", True)] + cells[("easy", True)], round(.8 * n_trials))
-                        colours = Counter((t["difficulty"], t["stimulus"]) for t in plan)
-                        for difficulty in ("hard", "easy"):
-                            self.assertLessEqual(abs(colours[(difficulty, "BLACK")] - colours[(difficulty, "WHITE")]), 1)
-                        totals.update(cells)
-                    per_type = 4 * (n_trials // 2)
-                    self.assertAlmostEqual(totals[("hard", True)] / per_type, acc_hard, places=9)
-                    self.assertAlmostEqual(totals[("easy", True)] / per_type, acc_easy, places=9)
-        self.assertEqual([task.aid_correct_counts("shared", i, 100) for i in range(4)],
-                         [(33, 47), (32, 48), (33, 47), (32, 48)])
-        self.assertEqual([task.aid_correct_counts("complementary", i, 100) for i in range(4)],
-                         [(47, 33), (48, 32), (47, 33), (48, 32)])
-        full = task.build_run_schedule("shared", 0, 100, rng=random.Random(1))
-        self.assertEqual(set(Counter((t["difficulty"], t["stimulus"]) for t in full).values()), {25})
+        expected = {("shared", "hard"): (33, 32, 33, 32), ("shared", "easy"): (48, 47, 48, 47),
+                    ("independent", "hard"): (40,) * 4, ("independent", "easy"): (40,) * 4,
+                    ("complementary", "hard"): (48, 47, 48, 47), ("complementary", "easy"): (33, 32, 33, 32)}
+        pilot = {("shared", "hard"): (7, 6, 7, 6), ("shared", "easy"): (10, 9, 10, 9),
+                 ("independent", "hard"): (8,) * 4, ("independent", "easy"): (8,) * 4,
+                 ("complementary", "hard"): (10, 9, 10, 9), ("complementary", "easy"): (7, 6, 7, 6)}
+        for n_trials, table in ((50, expected), (task.PILOT_SETTINGS["RUN_N_TRIALS"], pilot)):
+            for condition in ("manual",) + tuple(task.AID_ACCURACY):
+                for start in task.DIFFICULTY_LEVELS:
+                    with self.subTest(n=n_trials, condition=condition, start=start):
+                        plan = task.build_condition_schedule(condition, start, n_trials, rng=random.Random(4))
+                        self.assertEqual([t["run_idx"] for t in plan], [i for i in range(1, 9) for _ in range(n_trials)])
+                        errors = Counter()
+                        for run_idx in range(1, 9):
+                            run = [t for t in plan if t["run_idx"] == run_idx]
+                            level = task.run_difficulty(start, run_idx)
+                            self.assertEqual({t["difficulty"] for t in run}, {level})
+                            self.assertEqual(Counter(t["stimulus"] for t in run),
+                                             {"BLACK": n_trials // 2, "WHITE": n_trials // 2})
+                            if condition == "manual":
+                                self.assertEqual({t["aid_correct_planned"] for t in run}, {None})
+                                continue
+                            self.assertEqual(sum(t["aid_correct_planned"] for t in run),
+                                             table[(condition, level)][(run_idx - 1) // 2])
+                            wrong = Counter(t["stimulus"] for t in run if not t["aid_correct_planned"])
+                            self.assertLessEqual(abs(wrong["BLACK"] - wrong["WHITE"]), 1)
+                            errors.update((level, t["stimulus"]) for t in run if not t["aid_correct_planned"])
+                            if n_trials == 50:      # shuffled: not sorted by stimulus or aid accuracy
+                                self.assertGreater(sum(a["stimulus"] != b["stimulus"] for a, b in zip(run, run[1:])), 10)
+                        if condition != "manual":
+                            n_level = 4 * n_trials
+                            for level, accuracy in zip(task.DIFFICULTY_LEVELS, task.AID_ACCURACY[condition]):
+                                n_wrong = errors[(level, "BLACK")] + errors[(level, "WHITE")]
+                                self.assertEqual(n_level - n_wrong, round(accuracy * n_level))
+                                self.assertLessEqual(abs(errors[(level, "BLACK")] - errors[(level, "WHITE")]), 1)
+                            self.assertEqual(sum(errors.values()), round(.2 * 2 * n_level))   # 80% overall
+        self.assertEqual(sum(task.aid_correct_counts("shared", "hard", 50)), 130)
+        self.assertEqual(sum(task.aid_correct_counts("complementary", "hard", 50)), 190)
 
     def test_session_structure_and_pilot_scaling(self):
-        blocks = task.build_blocks_for_participant(11)
-        self.assertEqual(tuple(b["name"] for b in blocks), task.SESSION_BLOCK_NAMES)
-        self.assertEqual([b["SESSION_IDX"] for b in blocks], list(range(1, 16)))
-        self.assertEqual([b["N_TRIALS"] for b in blocks], [420, 100] + [100] * 12 + [100])
-        self.assertEqual(blocks[0]["N_WARMUP"], 20)
-        self.assertEqual({b["TRIAL_DEADLINE_MS"] for b in blocks}, {5000})
-        self.assertTrue(all(b["SHOW_AID_MASKED"] and not b["AUTOMATION_ON"] for b in (blocks[1], blocks[-1])))
-        self.assertTrue(all(b["AUTOMATION_ON"] for b in blocks[2:14]))
-        self.assertEqual({b["COUNTERBALANCE_ROW"] for b in blocks}, {11})
-        self.assertTrue(all(task.output_block_metadata(b)["pilot"] == 0 for b in blocks))
-        pilot = task.build_blocks_for_participant(11, pilot=True)
-        self.assertEqual([b["N_TRIALS"] for b in pilot], [60, 20] + [10] * 12 + [20])
-        self.assertEqual(pilot[0]["N_WARMUP"], 10)
-        self.assertEqual([b["RUN_TYPE"] for b in pilot], [b["RUN_TYPE"] for b in blocks])
-        self.assertTrue(all(task.output_block_metadata(b)["pilot"] == 1 for b in pilot))
+        for pid in (1, 11, 48):
+            alloc = self.ALLOCATIONS[pid - 1]
+            blocks = task.build_blocks_for_participant(pid)
+            self.assertEqual(tuple(b["name"] for b in blocks), ("CALIBRATION",) + alloc["block_order"])
+            self.assertEqual([b["SESSION_IDX"] for b in blocks], [1, 2, 3, 4, 5])
+            self.assertEqual([b["N_TRIALS"] for b in blocks], [400] * 5)
+            self.assertEqual(blocks[0]["N_WARMUP"], 20)
+            self.assertFalse(blocks[0]["SHOW_AID_MASKED"] or blocks[0]["AUTOMATION_ON"] or task.has_runs(blocks[0]))
+            self.assertEqual({b["TRIAL_DEADLINE_MS"] for b in blocks}, {5000})
+            for b in blocks[1:]:
+                self.assertTrue(task.has_runs(b))
+                self.assertEqual(b["AUTOMATION_ON"], b["name"] != "MANUAL")
+                self.assertEqual(b["SHOW_AID_MASKED"], b["name"] == "MANUAL")
+            self.assertEqual({b["COUNTERBALANCE_ROW"] for b in blocks}, {pid})
+            self.assertTrue(all(task.output_block_metadata(b)["pilot"] == 0 for b in blocks))
+            pilot = task.build_blocks_for_participant(pid, pilot=True)
+            self.assertEqual([b["N_TRIALS"] for b in pilot], [60] + [80] * 4)
+            self.assertEqual(pilot[0]["N_WARMUP"], 10)
+            self.assertEqual([(b["name"], b["START_DIFFICULTY"]) for b in pilot],
+                             [(b["name"], b["START_DIFFICULTY"]) for b in blocks])
+            self.assertTrue(all(task.output_block_metadata(b)["pilot"] == 1 for b in pilot))
 
     def test_block_plans_use_calibrated_levels_and_balanced_stimuli(self):
         blocks = task.build_blocks_for_participant(1)
@@ -935,7 +1160,7 @@ class DesignAndImportTests(unittest.TestCase):
         self.assertEqual(warm, sorted(warm, reverse=True))
         self.assertTrue(all(p["delta"] is None for p in plan[20:]))
         self.assertIn(cal_state["next_delta"], set(q.default_stim_domain()))
-        for cfg in (blocks[1], blocks[2], blocks[-1]):
+        for cfg in blocks[1:]:
             state = task.prepare_block_state(cfg, calibration=CAL, rng=random.Random(3))
             self.assertEqual({(p["difficulty"], p["delta"]) for p in state["trial_plan"]},
                              {("hard", CAL["delta_hard"]), ("easy", CAL["delta_easy"])})
@@ -948,16 +1173,64 @@ class DesignAndImportTests(unittest.TestCase):
                 self.assertEqual(abs(n_black - 1800), round(delta * 3600))
                 self.assertEqual(n_black > 1800, stimulus == "BLACK")
 
+    def test_post_block_slider_wording(self):
+        """Same wording in all four Semester 1 2027 tasks; own accuracy after manual blocks only."""
+        self.assertEqual(list(task.ACCURACY_SLIDER_ANCHORS), [
+            (0, "All incorrect"), (50, "Half correct and half incorrect\n(guessing at random)"), (100, "All correct")])
+        self.assertEqual([(i["key"], i["question"]) for i in task.SLIDER_ITEMS_MANUAL], [
+            ("perc_self_correct",
+             "For your responses, what percentage do you think were correct in the preceding block of trials?")])
+        self.assertEqual([(i["key"], i["question"]) for i in task.SLIDER_ITEMS_AIDED], [
+            ("perc_auto_correct", "For the automation's recommendations, what percentage do you think were correct "
+                                  "in the preceding block of trials?"),
+            ("perc_auto_correct_blue", "For the automation's recommendations, what percentage do you think were "
+                                       "correct in the blue runs of the preceding block of trials?"),
+            ("perc_auto_correct_orange", "For the automation's recommendations, what percentage do you think were "
+                                         "correct in the orange runs of the preceding block of trials?")])
+
+    def test_participants_are_not_told_about_calibration_conditions_or_difficulty(self):
+        import instructions
+        texts = [task.TRUST_INTRO_TITLE, task.TRUST_INTRO_BODY, task.PROPENSITY_INTRO_TITLE, task.PROPENSITY_INTRO_BODY]
+        for payload in task.BLOCK_INSTRUCTIONS.values():
+            texts += [payload["title"]] + payload["slides"]
+        for item in task.SLIDER_ITEMS_AIDED + task.SLIDER_ITEMS_MANUAL + task.QUESTION_ITEMS + task.PROPENSITY_ITEMS:
+            texts.append(item["question"])
+        for name in task.SESSION_BLOCK_NAMES:
+            texts.append(task.block_title(name))
+        for slide in instructions.SLIDES:
+            texts += [slide.get("title", ""), slide.get("body", "")]
+        for text in texts:
+            for word in ("calibrat", "staircase", "shared", "independent", "complementary", "easy", "easier",
+                         "hard ", "harder", "yellow", "65%", "95%", "80%"):
+                if text in [i["question"] for i in task.PROPENSITY_ITEMS] and word == "easy":
+                    continue                    # "It is easy for me to trust machines ..."
+                self.assertNotIn(word, text.lower(), text)
+        self.assertEqual(task.block_title("CALIBRATION"), "MANUAL BLOCK")
+        self.assertEqual(task.BLOCK_INSTRUCTIONS["CALIBRATION"]["title"], "MANUAL BLOCK")
+        # The instruction slides and the task use the same colours and names.
+        self.assertEqual(instructions.RUN_BORDER_COLOURS, task.RUN_BORDER_COLOURS)
+        self.assertEqual({k: v.lower() for k, v in instructions.RUN_BORDER_LABELS.items()}, task.RUN_BORDER_LABELS)
+
+    def test_later_aided_blocks_get_one_reminder_slide(self):
+        cfg = session_block(1, 3)
+        cfg["SHOW_FULL_INTRO"] = True
+        self.assertEqual(len(task.get_block_instruction_payload(cfg["name"], cfg)["slides"]), 3)
+        cfg["SHOW_FULL_INTRO"] = False
+        slide, = task.get_block_instruction_payload(cfg["name"], cfg)["slides"]
+        self.assertIn("blue or orange border", slide)
+        self.assertIn("may change from block to block", slide)
+
     def test_cli_selects_named_blocks_and_rejects_others(self):
-        args = task.parse_cli_args(["--block", "run05", "--pilot"])
-        self.assertEqual((args.block, args.start_block, args.pilot), ("RUN05", None, True))
-        selected = task.select_session_blocks(3, block="RUN05")
-        self.assertEqual([b["name"] for b in selected], ["RUN05"])
-        self.assertEqual(selected[0]["SESSION_IDX"], 7)
-        resumed = task.select_session_blocks(3, start_block="RUN11")
-        self.assertEqual([b["name"] for b in resumed], ["RUN11", "RUN12", "MANUAL_POST"])
-        for bad in (["--block", "AUTOMATION"], ["--block", "RUN13"], ["--block", "RUN01", "--start-block", "RUN02"],
-                    ["--deadline-s", "1"]):
+        args = task.parse_cli_args(["--block", "shared", "--pilot"])
+        self.assertEqual((args.block, args.start_block, args.pilot, args.propensity), ("SHARED", None, True, False))
+        self.assertTrue(task.parse_cli_args(["--propensity", "--pilot"]).propensity)
+        order = self.ALLOCATIONS[2]["block_order"]
+        selected = task.select_session_blocks(3, block=order[1])
+        self.assertEqual([(b["name"], b["SESSION_IDX"]) for b in selected], [(order[1], 3)])
+        resumed = task.select_session_blocks(3, start_block=order[2])
+        self.assertEqual([b["name"] for b in resumed], list(order[2:]))
+        for bad in (["--block", "AUTOMATION"], ["--block", "RUN01"], ["--block", "SHARED", "--start-block", "MANUAL"],
+                    ["--propensity", "--block", "MANUAL"], ["--deadline-s", "1"]):
             with self.subTest(argv=bad), patch("sys.stderr"), self.assertRaises(SystemExit):
                 task.parse_cli_args(bad)
 

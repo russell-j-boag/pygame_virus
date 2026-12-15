@@ -6,8 +6,9 @@ Use the r-pygame interpreter from AGENTS.md, for example:
     ~/Library/r-miniconda-arm64/envs/r-pygame/bin/python \
         python/capture_virus_task_screenshots.py --overwrite
 
-By default this renders CALIBRATION, MANUAL_PRE, the first run of each run
-type (each with its border colour) and MANUAL_POST; --all-runs renders all 12.
+This renders the propensity-to-trust items and every block of the participant's
+session in order. Each condition shows its first two runs (one per border
+colour); --all-runs renders all 8.
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Render key screens from python/virus_task.py to PNG without "
-            "running full calibration, manual or aided-run blocks."
+            "running full blocks."
         )
     )
     parser.add_argument(
@@ -79,7 +80,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--all-runs",
         action="store_true",
-        help="Render all 12 aided runs instead of the first run of each type.",
+        help="Render all 8 runs of each condition instead of the first two.",
     )
     return parser.parse_args()
 
@@ -184,44 +185,38 @@ def block_slug(block_cfg: dict) -> str:
     return f"b{block_cfg['block_idx']:02d}_{block_cfg['name']}"
 
 
-def build_participant_blocks(participant_id: int, all_runs: bool = False) -> list[dict]:
+def build_participant_blocks(participant_id: int) -> list[dict]:
     """Session blocks with the same intro flags as run_experiment()."""
     blocks = []
-    seen_types = set()
-    first_run_shown = False
+    first_aided_shown = False
     for position, block in enumerate(task.build_blocks_for_participant(participant_id)):
         cfg = task.copy_block_config(block)
         cfg["block_idx"] = cfg["SESSION_IDX"]
         cfg["participant_id"] = participant_id
         btype = task.block_type(cfg)
         cfg["SHOW_FULL_INTRO"] = position == 0 or btype == "CALIBRATION" or (
-            btype == "RUN" and not first_run_shown
+            btype == "AIDED" and not first_aided_shown
         )
-        if btype == "RUN":
-            first_run_shown = True
-            if not all_runs and cfg["RUN_TYPE"] in seen_types:
-                continue
-            seen_types.add(cfg["RUN_TYPE"])
+        first_aided_shown = first_aided_shown or btype == "AIDED"
         blocks.append(cfg)
     return blocks
 
 
-def border_for(block_cfg: dict):
-    return block_cfg.get("BORDER_COLOUR") if task.is_run_block(block_cfg) else None
-
-
-def save_screen(writer, surface, label, block_cfg=None):
+def save_screen(writer, surface, label, run_cfg=None):
     """Save a non-trial screen, adding the run border exactly as flip_display() does."""
-    if block_cfg is not None and border_for(block_cfg) is not None:
-        task.draw_run_border(surface, border_for(block_cfg))
+    if run_cfg is not None and run_cfg.get("BORDER_COLOUR") is not None:
+        task.draw_run_border(surface, run_cfg["BORDER_COLOUR"])
     return writer.save(surface, label)
 
 
-def draw_example_trial(surface, fonts, keymap, block_cfg):
+def draw_example_trial(surface, fonts, keymap, block_cfg, trials_left):
     center = (task.WIDTH // 2, task.HEIGHT // 2 + task.S(20))
     dot_layer = pygame.Surface((task.WIDTH, task.HEIGHT), pygame.SRCALPHA)
 
-    vblack_prop = 0.5 + 288 / 3600   # an easy-level example
+    # Typical hard and easy levels (the population fallbacks), matching the run's difficulty.
+    hard = task.has_runs(block_cfg) and task.run_difficulty(
+        block_cfg["START_DIFFICULTY"], block_cfg["RUN_IDX"]) == "hard"
+    vblack_prop = 0.5 + (task.FALLBACK_DELTA_HARD if hard else task.FALLBACK_DELTA_EASY)
     dots, n_vblack, n_vwhite = task.make_trial_dots(
         task.N_DOTS,
         vblack_prop,
@@ -236,9 +231,9 @@ def draw_example_trial(surface, fonts, keymap, block_cfg):
             "black": keymap["key_black_name"],
             "white": keymap["key_white_name"],
         },
-        "trials_left": block_cfg["N_TRIALS"],
+        "trials_left": trials_left,
         "n_trials": block_cfg["N_TRIALS"],
-        "border_colour": border_for(block_cfg),
+        "border_colour": block_cfg.get("BORDER_COLOUR"),
     }
 
     if block_cfg["AUTOMATION_ON"]:
@@ -263,44 +258,12 @@ def draw_example_trial(surface, fonts, keymap, block_cfg):
     )
 
 
-def render_block(writer, surface, fonts, keymap, block_cfg, feedback_idx):
-    prefix = block_slug(block_cfg)
-    if task.is_run_block(block_cfg):
-        prefix += f"_{block_cfg['RUN_TYPE']}_{block_cfg['BORDER_COLOUR_NAME']}"
-
-    if block_cfg["SHOW_FULL_INTRO"]:
-        task.draw_main_instruction_screen_state(
-            surface,
-            fonts["title"],
-            fonts["body"],
-            fonts["body_bold"],
-            key_black_name=keymap["key_black_name"],
-            key_white_name=keymap["key_white_name"],
-            button_enabled=True,
-        )
-        writer.save(surface, f"{prefix}_main_instructions")
-
-    if block_cfg["SHOW_FULL_INTRO"] or not task.is_run_block(block_cfg):
-        payload = task.get_block_instruction_payload(block_cfg["name"], block_cfg=block_cfg)
-        for slide_idx in range(len(payload["slides"])):
-            task.draw_block_instruction_slide_state(
-                surface,
-                fonts["title"],
-                fonts["body"],
-                block_name=block_cfg["name"],
-                block_cfg=block_cfg,
-                slide_idx=slide_idx,
-                button_enabled=True,
-            )
-            writer.save(surface, f"{prefix}_block_instruction_{slide_idx + 1:02d}")
-
-    task.draw_begin_block_screen_state(surface, fonts["body"], block_cfg)
-    save_screen(writer, surface, f"{prefix}_begin_block", block_cfg)
-
+def render_trials(writer, surface, fonts, keymap, cfg, prefix, trials_left, feedback_idx):
+    """Fixation, stimulus and feedback of one trial; cfg carries the run's border, if any."""
     task.draw_fixation_screen_state(surface)
-    save_screen(writer, surface, f"{prefix}_trial_fixation", block_cfg)
+    save_screen(writer, surface, f"{prefix}_trial_fixation", cfg)
 
-    draw_example_trial(surface, fonts, keymap, block_cfg)
+    draw_example_trial(surface, fonts, keymap, cfg, trials_left)
     writer.save(surface, f"{prefix}_trial_stimulus")
 
     feedback_msg, feedback_color = FEEDBACK_EXAMPLES[feedback_idx % len(FEEDBACK_EXAMPLES)]
@@ -314,15 +277,59 @@ def render_block(writer, surface, fonts, keymap, block_cfg, feedback_idx):
         prompt_font=fonts["body"],
         prompt_color=task.WHITE,
     )
-    save_screen(writer, surface, f"{prefix}_trial_feedback_{feedback_msg.lower().replace(' ', '_')}", block_cfg)
+    save_screen(writer, surface, f"{prefix}_trial_feedback_{feedback_msg.lower().replace(' ', '_')}", cfg)
 
+
+def render_block(writer, surface, fonts, keymap, block_cfg, feedback_idx, all_runs=False):
+    prefix = block_slug(block_cfg)
+
+    if block_cfg["SHOW_FULL_INTRO"]:
+        task.draw_main_instruction_screen_state(
+            surface,
+            fonts["title"],
+            fonts["body"],
+            fonts["body_bold"],
+            key_black_name=keymap["key_black_name"],
+            key_white_name=keymap["key_white_name"],
+            button_enabled=True,
+        )
+        writer.save(surface, f"{prefix}_main_instructions")
+
+    payload = task.get_block_instruction_payload(block_cfg["name"], block_cfg=block_cfg)
+    for slide_idx in range(len(payload["slides"])):
+        task.draw_block_instruction_slide_state(
+            surface,
+            fonts["title"],
+            fonts["body"],
+            block_name=block_cfg["name"],
+            block_cfg=block_cfg,
+            slide_idx=slide_idx,
+            button_enabled=True,
+        )
+        writer.save(surface, f"{prefix}_block_instruction_{slide_idx + 1:02d}")
+
+    if task.has_runs(block_cfg):
+        for run_idx in range(1, (block_cfg["N_RUNS"] if all_runs else 2) + 1):
+            run_cfg = task.run_config(block_cfg, run_idx)
+            run_prefix = f"{prefix}_run{run_idx}_{task.RUN_BORDER_LABELS[run_cfg['BORDER_COLOUR_NAME']]}"
+            task.draw_run_start_screen_state(surface, fonts["body"], run_cfg)
+            save_screen(writer, surface, f"{run_prefix}_start", run_cfg)
+            trials_left = block_cfg["N_TRIALS"] - (run_idx - 1) * block_cfg["RUN_N_TRIALS"]
+            render_trials(writer, surface, fonts, keymap, run_cfg, run_prefix, trials_left,
+                          feedback_idx + run_idx - 1)
+    else:
+        task.draw_begin_block_screen_state(surface, fonts["body"], block_cfg)
+        writer.save(surface, f"{prefix}_begin_block")
+        render_trials(writer, surface, fonts, keymap, block_cfg, prefix, block_cfg["N_TRIALS"], feedback_idx)
+
+    # End of block: no border.
     task.draw_block_complete_screen_state(
         surface,
         fonts["body"],
         block_cfg["name"],
         block_cfg=block_cfg,
     )
-    save_screen(writer, surface, f"{prefix}_block_complete", block_cfg)
+    writer.save(surface, f"{prefix}_block_complete")
 
     for item_idx, item in enumerate(task.slider_items_for_block(block_cfg["name"], block_cfg), start=1):
         task.draw_slider_question_screen_state(
@@ -334,21 +341,25 @@ def render_block(writer, surface, fonts, keymap, block_cfg, feedback_idx):
             slider_moved=False,
             button_enabled=False,
         )
-        save_screen(writer, surface, f"{prefix}_postblock_slider_{item_idx:02d}_{item['key']}", block_cfg)
+        writer.save(surface, f"{prefix}_postblock_slider_{item_idx:02d}_{item['key']}")
 
-    if task.is_run_block(block_cfg) and task.POSTRUN_LIKERT_ON:
-        task.draw_questionnaire_intro_screen_state(surface, fonts["title"], fonts["body"])
-        save_screen(writer, surface, f"{prefix}_questionnaire_intro", block_cfg)
+    if task.is_aided_block(block_cfg) and task.POSTBLOCK_TRUST_ON:
+        render_likert_items(writer, surface, fonts, f"{prefix}_questionnaire", task.QUESTION_ITEMS,
+                            title=task.TRUST_INTRO_TITLE, body=task.TRUST_INTRO_BODY)
 
-        for item_idx, item in enumerate(task.QUESTION_ITEMS, start=1):
-            task.draw_likert_question_screen_state(
-                surface,
-                fonts["body"],
-                item,
-                slider_moved=False,
-                button_enabled=False,
-            )
-            save_screen(writer, surface, f"{prefix}_questionnaire_item_{item_idx:02d}", block_cfg)
+
+def render_likert_items(writer, surface, fonts, prefix, items, title, body):
+    task.draw_questionnaire_intro_screen_state(surface, fonts["title"], fonts["body"], title=title, body=body)
+    writer.save(surface, f"{prefix}_intro")
+    for item_idx, item in enumerate(items, start=1):
+        task.draw_likert_question_screen_state(
+            surface,
+            fonts["body"],
+            item,
+            slider_moved=False,
+            button_enabled=False,
+        )
+        writer.save(surface, f"{prefix}_item_{item_idx:02d}")
 
 
 def render_screens(output_dir: Path, width: int, height: int, participant_id: int,
@@ -360,7 +371,7 @@ def render_screens(output_dir: Path, width: int, height: int, participant_id: in
     writer = ScreenshotWriter(output_dir)
 
     keymap = task.key_mapping_for_participant(participant_id)
-    blocks = build_participant_blocks(participant_id, all_runs=all_runs)
+    blocks = build_participant_blocks(participant_id)
 
     task.draw_participant_number_screen_state(
         surface,
@@ -371,8 +382,11 @@ def render_screens(output_dir: Path, width: int, height: int, participant_id: in
     )
     writer.save(surface, "participant_number")
 
+    render_likert_items(writer, surface, fonts, "propensity", task.PROPENSITY_ITEMS,
+                        title=task.PROPENSITY_INTRO_TITLE, body=task.PROPENSITY_INTRO_BODY)
+
     for feedback_idx, block_cfg in enumerate(blocks):
-        render_block(writer, surface, fonts, keymap, block_cfg, feedback_idx)
+        render_block(writer, surface, fonts, keymap, block_cfg, feedback_idx, all_runs=all_runs)
 
     task.draw_final_complete_screen_state(surface, fonts["body"], perf_score=80.0)
     writer.save(surface, "experiment_complete")

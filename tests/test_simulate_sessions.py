@@ -25,6 +25,7 @@ class SimulatedPilotChainTests(unittest.TestCase):
             self.assertEqual(checks.get("mismatches", 0), 0)
             self.assertEqual(checks["unexpected_rows"], 0)
             self.assertGreater(checks["aborted_not_exported"], 0)
+            self.assertEqual(checks["aborted_run_saved_in_block_file"], 10)     # the finished run only
             for label in sim.EDGE_RATES:
                 self.assertGreaterEqual(checks.get(label, 0), sim.MIN_PER_LABEL, label)
             self.assertEqual(report["questplus_next_stim"]["calls_inside_response_window"], 0)
@@ -47,7 +48,7 @@ class SimulatedPilotChainTests(unittest.TestCase):
         source = data / "data_complementarity_all.csv"
         with source.open(newline="") as f:
             rows = list(csv.DictReader(f))
-        answered = next(i for i, r in enumerate(rows) if r["response"] != "TIMEOUT" and r["block_type"] == "RUN")
+        answered = next(i for i, r in enumerate(rows) if r["response"] != "TIMEOUT" and r["block_type"] == "AIDED")
 
         def rt_off(rs):
             rs[answered]["rt_s"] = repr(float(rs[answered]["rt_s"]) + 1e-6)
@@ -62,7 +63,12 @@ class SimulatedPilotChainTests(unittest.TestCase):
             r = rs[answered]
             r["aid_correct"] = "FALSE" if r["aid_correct"] == "TRUE" else "TRUE"
 
+        def wrong_border(rs):
+            rs[answered]["border_colour"] = {"skyblue": "vermillion", "vermillion": "skyblue"}[rs[answered]["border_colour"]]
+
+        propensity = "data_complementarity_propensity.csv"
         for name, corrupt, message in (
+            ("border", wrong_border, "border colour differs from the mapping"),
             ("rt", rt_off, "rt_s != response_timestamp_s - stimulus_onset_s"),
             ("sync", unsynced, "display_sync not in"),
             ("gap", gap, "global_trial is not 1.."),
@@ -71,11 +77,35 @@ class SimulatedPilotChainTests(unittest.TestCase):
             with self.subTest(corruption=name), tempfile.TemporaryDirectory() as td:
                 bad = [dict(r) for r in rows]
                 corrupt(bad)
-                shutil.copy(data / "data_complementarity_display_checks.csv", td)
+                shutil.copytree(data, td, dirs_exist_ok=True)
                 with (Path(td) / source.name).open("w", newline="") as f:
                     w = csv.DictWriter(f, fieldnames=list(rows[0]))
                     w.writeheader()
                     w.writerows(bad)
+                run = subprocess.run([shutil.which("Rscript"), str(sim.ROOT / "tests/validate_collated_data.R"), td,
+                                      "--allow-dummy-display", "--expect-pilot"], capture_output=True, text=True,
+                                     timeout=120)
+                self.assertEqual(run.returncode, 1, run.stdout[-2000:])
+                self.assertIn(message, run.stdout)
+
+        # Propensity answers: exactly one complete, correctly scored set per participant.
+        with (data / propensity).open(newline="") as f:
+            answers = list(csv.DictReader(f))
+        for name, rows_out, message in (
+            ("missing item", answers[:-1], "not exactly one complete set"),
+            ("two sets", answers + answers, "not exactly one complete set"),
+            ("scoring", [dict(r, response_scored=r["response"], response="1") for r in answers], "reverse scoring"),
+            ("no file", None, f"missing {propensity}"),
+        ):
+            with self.subTest(propensity=name), tempfile.TemporaryDirectory() as td:
+                shutil.copytree(data, td, dirs_exist_ok=True)
+                if rows_out is None:
+                    (Path(td) / propensity).unlink()
+                else:
+                    with (Path(td) / propensity).open("w", newline="") as f:
+                        w = csv.DictWriter(f, fieldnames=list(answers[0]))
+                        w.writeheader()
+                        w.writerows(rows_out)
                 run = subprocess.run([shutil.which("Rscript"), str(sim.ROOT / "tests/validate_collated_data.R"), td,
                                       "--allow-dummy-display", "--expect-pilot"], capture_output=True, text=True,
                                      timeout=120)

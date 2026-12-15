@@ -12,14 +12,15 @@ collated data. An existing <output> is accepted only if its manifest has the sam
 input identity and all file hashes still match.
 
 Coding (as the DMC preparers):
-* Modelled trials: MANUAL_PRE + RUN01-RUN12 + MANUAL_POST (CALIBRATION excluded),
+* Modelled trials: MANUAL, SHARED, INDEPENDENT and COMPLEMENTARY (CALIBRATION excluded),
   `trials` contiguous 1..N per participant in session order (global_trial).
-* subjects s%03d; S, R in BLACK/WHITE (R empty on timeout); Aid = aid label on runs, NONE on manual trials.
+* subjects s%03d; S, R in BLACK/WHITE (R empty on timeout); Aid = aid label in aided blocks, NONE in MANUAL.
 * rt in seconds, Inf on timeout (right-censored); raw_rt = the recorded rt_s text.
 * observe = timeout OR rt >= 0.2 (exactly 0.2 kept); mask_reason nonpositive_rt / anticipatory_rt.
 * strength = |n_vblack - n_vwhite| / 3600 (delta = |prop BLACK - .5| also given); time = (t-1)/(N-1); learn = NA.
-* Study factors: run_type, difficulty, border_colour, run_idx, manual_phase, aid_reliability (the run's aid
-  accuracy at the trial's difficulty), task_block / block_trial.
+* Study factors: condition, difficulty, run_idx (1-8 within a block), border_colour, start_difficulty,
+  aid_reliability (the condition's aid accuracy at the trial's difficulty), task_block (session position
+  1-4 of the condition) / block_trial.
 """
 import argparse
 import csv
@@ -35,9 +36,10 @@ STUDY = "complementarity_semester1_2027"
 RT_MIN_S = 0.2
 DEADLINE_S = 5.0
 N_DOTS = 3600
-MODELLED_BLOCKS = ["MANUAL_PRE"] + [f"RUN{i:02d}" for i in range(1, 13)] + ["MANUAL_POST"]
-FULL = {"manual": 100, "run": 100}
-PILOT = {"manual": 20, "run": 10}
+MODELLED_BLOCKS = ["MANUAL", "SHARED", "INDEPENDENT", "COMPLEMENTARY"]
+N_RUNS = 8                                    # alternating hard/easy runs per block
+RUN_TRIALS = {"full": 50, "pilot": 10}
+AID_ACCURACY = {"shared": (.65, .95), "independent": (.80, .80), "complementary": (.95, .65)}   # hard, easy
 RESPONSES = ("BLACK", "WHITE")
 
 
@@ -61,9 +63,8 @@ def na(x):
     return x in ("", "NA", None)
 
 
-def block_sizes(pilot):
-    n = PILOT if pilot else FULL
-    return {b: (n["manual"] if b.startswith("MANUAL") else n["run"]) for b in MODELLED_BLOCKS}
+def run_trials(pilot):
+    return RUN_TRIALS["pilot" if pilot else "full"]
 
 
 def participant_rows(rr, subjects):
@@ -71,8 +72,9 @@ def participant_rows(rr, subjects):
     pilot = {r["pilot"] for r in rr}
     assert len(pilot) == 1, f"{subjects}: mixed pilot/full rows"
     pilot = pilot.pop() == "1"
-    sizes = block_sizes(pilot)
-    n_total = sum(sizes.values())
+    n_run = run_trials(pilot)
+    n_block = N_RUNS * n_run
+    n_total = len(MODELLED_BLOCKS) * n_block
     rr = sorted(rr, key=lambda r: int(r["global_trial"]))
     assert len(rr) == n_total, f"{subjects}: {len(rr)} modelled trials, expected {n_total}"
     g = [int(r["global_trial"]) for r in rr]
@@ -81,7 +83,9 @@ def participant_rows(rr, subjects):
     for r in rr:
         if not blocks or blocks[-1] != r["block"]:
             blocks.append(r["block"])
-    assert blocks == MODELLED_BLOCKS, f"{subjects}: block order {blocks}"
+    order = {r["block_order"] for r in rr}
+    assert len(order) == 1 and blocks == order.pop().split("|") and sorted(blocks) == sorted(MODELLED_BLOCKS), \
+        f"{subjects}: block order {blocks}"
     # A resumed launch reloads the saved calibration (calibration_source "file"); the levels must not change.
     levels = {(r["delta_hard"], r["delta_easy"], r["easy_capped"]) for r in rr}
     assert len(levels) == 1, f"{subjects}: calibrated levels change within the session"
@@ -89,11 +93,12 @@ def participant_rows(rr, subjects):
     rows = []
     for t, r in enumerate(rr, 1):
         block = r["block"]
-        task_block = MODELLED_BLOCKS.index(block) + 1
+        task_block = blocks.index(block) + 1
         bt = int(r["trial"])
-        aided = r["block_type"] == "RUN"
-        assert (r["block_type"] == "MANUAL") == block.startswith("MANUAL") and aided == block.startswith("RUN")
-        assert 1 <= bt <= sizes[block]
+        aided = r["block_type"] == "AIDED"
+        condition = r["condition"]
+        assert condition == block.lower() and aided == (condition in AID_ACCURACY)
+        assert 1 <= bt <= n_block and int(r["run_idx"]) == (bt - 1) // n_run + 1
         S, R = r["stimulus"], r["response"]
         assert S in RESPONSES
         timeout = R == "TIMEOUT"
@@ -111,11 +116,10 @@ def participant_rows(rr, subjects):
         Aid = r["aid_label"] if aided else "NONE"
         if aided:
             assert Aid in RESPONSES and r["aid_correct"] == ("TRUE" if Aid == S else "FALSE")
-            assert r["run_type"] in ("shared", "complementary", "independent") and not na(r["border_colour"])
         else:
-            assert na(r["aid_label"]) and na(r["aid_correct"]) and na(r["run_type"]) and na(r["border_colour"])
+            assert na(r["aid_label"]) and na(r["aid_correct"])
         difficulty = r["difficulty"]
-        assert difficulty in ("hard", "easy")
+        assert difficulty in ("hard", "easy") and r["border_colour"] in ("skyblue", "vermillion")
         n_black, n_white = int(r["n_vblack"]), int(r["n_vwhite"])
         assert n_black + n_white == N_DOTS
         prop = n_black / (n_black + n_white)
@@ -128,9 +132,8 @@ def participant_rows(rr, subjects):
         rows.append(dict(
             subjects=subjects, participant_id=int(r["participant_id"]), run_timestamp=r["run_timestamp"],
             trials=t, global_trial=int(r["global_trial"]), task_block=task_block, block=block, block_trial=bt,
-            block_type=r["block_type"], manual_phase=("PRE" if block == "MANUAL_PRE" else "POST") if not aided else "NA",
-            run_idx=int(r["run_idx"]) if aided else "NA", run_type=r["run_type"] if aided else "NA",
-            border_colour=r["border_colour"] if aided else "NA", aid_reliability=aid_rel,
+            block_type=r["block_type"], condition=condition, run_idx=int(r["run_idx"]),
+            border_colour=r["border_colour"], start_difficulty=r["start_difficulty"], aid_reliability=aid_rel,
             difficulty=difficulty, difficulty_x=.5 if difficulty == "hard" else -.5,
             population="ALL", S=S, Aid=Aid, R="" if timeout else R,
             rt="Inf" if timeout else rt, raw_rt=r["rt_s"], deadline=deadline, timeout=int(timeout),
@@ -146,12 +149,20 @@ def participant_rows(rr, subjects):
     # Design cells, as the task promises them.
     for block in MODELLED_BLOCKS:
         b = [x for x in rows if x["block"] == block]
-        assert [x["block_trial"] for x in b] == list(range(1, sizes[block] + 1)), f"{subjects} {block} trial order"
-        n = Counter(x["difficulty"] for x in b)
-        assert n["hard"] == sizes[block] // 2 and n["easy"] == sizes[block] - sizes[block] // 2, f"{subjects} {block}"
-        if block.startswith("RUN"):
-            assert len({x["run_type"] for x in b}) == 1 and len({x["border_colour"] for x in b}) == 1
-            assert sum(x["objective_aid_correct"] for x in b) == math.floor(.8 * sizes[block] + .5)
+        assert [x["block_trial"] for x in b] == list(range(1, n_block + 1)), f"{subjects} {block} trial order"
+        runs = [b[i:i + n_run] for i in range(0, n_block, n_run)]
+        levels = [{x["difficulty"] for x in run} for run in runs]
+        assert all(len(v) == 1 for v in levels) and all(a != z for a, z in zip(levels, levels[1:])), \
+            f"{subjects} {block}: runs do not alternate hard and easy"
+        assert levels[0] == {b[0]["start_difficulty"]}, f"{subjects} {block}: start difficulty"
+        for d, accuracy in zip(("hard", "easy"), AID_ACCURACY.get(block.lower(), (None, None))):
+            cell = [x for x in b if x["difficulty"] == d]
+            assert len(cell) == n_block // 2, f"{subjects} {block} {d}"
+            if accuracy is not None:
+                assert sum(x["objective_aid_correct"] for x in cell) == round(accuracy * len(cell)), \
+                    f"{subjects} {block} {d}: aid accuracy"
+    colours = {(x["difficulty"], x["border_colour"]) for x in rows}
+    assert len(colours) == 2 and len({c for _, c in colours}) == 2, f"{subjects}: border colours {colours}"
     return rows, pilot
 
 
@@ -178,7 +189,7 @@ def prepare(input_dir, output, include_pilot=False):
     for r in read(source):
         if r["block_type"] == "CALIBRATION":
             continue
-        assert r["block_type"] in ("MANUAL", "RUN"), r["block_type"]
+        assert r["block_type"] in ("MANUAL", "AIDED"), r["block_type"]
         if r["pilot"] == "1" and not include_pilot:
             skipped_pilot.add(r["participant_id"])
             continue
@@ -198,13 +209,13 @@ def prepare(input_dir, output, include_pilot=False):
         launches = sorted({r["run_timestamp"] for r in rr})
         ledger.append(dict(subjects=subjects, participant_id=pid, run_timestamps=";".join(launches),
                            n_launches=len(launches), included=True, n_trials=len(own), pilot=int(pilot),
-                           counterbalance_row=own[0]["counterbalance_row"], run_sequence=rr[0]["run_sequence"],
+                           counterbalance_row=own[0]["counterbalance_row"], block_order=rr[0]["block_order"],
                            delta_hard=own[0]["delta_hard"], delta_easy=own[0]["delta_easy"],
                            easy_capped=own[0]["easy_capped"],
                            calibration_source=";".join(sorted({r["calibration_source"] for r in rr})),
                            reason=""))
     assert len(pilots) == 1, "pilot and full sessions mixed"
-    n_expected = sum(block_sizes(pilots.pop()).values())
+    n_expected = len(MODELLED_BLOCKS) * N_RUNS * run_trials(pilots.pop())
     assert len(rows) == n_expected * len(ledger)
     for s in {r["subjects"] for r in rows}:
         assert [r["trials"] for r in rows if r["subjects"] == s] == list(range(1, n_expected + 1))

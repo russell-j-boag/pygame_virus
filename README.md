@@ -25,19 +25,26 @@ whose errors are **shared** or **independent**. Semester 1 2027. Adapted from `p
 
 1. Run `0-setup_pygame.R` once. It installs Python, pygame and the pinned native keyboard
    backend (`psychtoolbox==3.0.22.2`, which also brings numpy).
-2. Run `1-run_virus_task.R`. It shows the instruction slides and then the full session.
+2. Run `1-run_virus_task.R`. It asks the six propensity-to-trust items, shows the instruction
+   slides and then runs the full session. The participant number is entered twice: before the
+   items and at the start of the session.
 
 From R, after `source("0-helpers.R")`:
 
 ```r
+run_propensity()                  # propensity-to-trust items, before the instructions
+run_instructions()                # instruction slides
 run_task()                        # full session
-run_task(start_block = "RUN05")   # resume after a crash; reloads the saved calibration
-run_task(block = "MANUAL_POST")   # a single block
+run_task(start_block = "SHARED")  # resume after a crash; reloads the saved calibration
+run_task(block = "MANUAL")        # a single block
 run_task(pilot = TRUE)            # short end-to-end pilot (files suffixed _PILOT)
 ```
 
-The same options exist on the command line: `python python/virus_task.py --start-block RUN05`,
-`--block NAME` and `--pilot`.
+The same options exist on the command line: `python python/virus_task.py --propensity`,
+`--start-block SHARED`, `--block NAME` and `--pilot`.
+
+A resumed session restarts the named block from its first run and then continues in the
+participant's own block order, which the terminal prints at the start of each session.
 
 The task verifies vsync before the session and stops with `[DISPLAY TIMING ERROR]` if it
 cannot (see [TIMING_VALIDATION.md](TIMING_VALIDATION.md)). `--allow-no-vsync` (R:
@@ -45,17 +52,51 @@ cannot (see [TIMING_VALIDATION.md](TIMING_VALIDATION.md)). `--allow-no-vsync` (R
 
 ## Session
 
-| Block | Trials | Aid | Purpose |
-|---|---|---|---|
-| `CALIBRATION` | 20 warm-up + 400 | none | QUEST+ estimate of the psychometric function |
-| `MANUAL_PRE` | 100 (50 hard / 50 easy) | masked `#####` | check of the calibrated levels |
-| `RUN01`–`RUN12` | 100 each (50 hard / 50 easy) | shown | aided runs, 4 per run type |
-| `MANUAL_POST` | 100 (50 hard / 50 easy) | masked `#####` | check for drift or learning |
+| Block | Trials | Aid | Aid accuracy, hard runs | Aid accuracy, easy runs |
+|---|---|---|---|---|
+| `CALIBRATION` | 20 warm-up + 380 | none | – | – |
+| `MANUAL` | 400 (8 runs of 50) | masked `#####` | – | – |
+| `SHARED` | 400 (8 runs of 50) | shown | 65% (130 of 200) | 95% (190 of 200) |
+| `INDEPENDENT` | 400 (8 runs of 50) | shown | 80% (160 of 200) | 80% (160 of 200) |
+| `COMPLEMENTARY` | 400 (8 runs of 50) | shown | 95% (190 of 200) | 65% (130 of 200) |
 
+* 2,000 trials. `CALIBRATION` is always first. The other four blocks are counterbalanced.
+* The aid is 80% accurate overall in every aided block. Only where its errors fall differs.
 * Every trial has a 5 s deadline and trial feedback. A timeout counts as an error.
-* After every block there are percentage sliders: self-accuracy, plus aid accuracy after runs.
-* After every run there is the 6-item trust questionnaire.
-* At about 3 s per trial, the trials alone take about 90 minutes. Pilot the session length.
+* At about 3 s per trial, the trials alone take about 100 minutes. Pilot the session length.
+* **Pilot mode.** 10 warm-up + 50 calibration trials, then 8 runs of 10 in each of the four
+  conditions: 380 trials.
+
+### Runs and border colours
+
+* **Runs.** Each condition has 8 runs of 50 trials. A run has one difficulty, and hard and easy
+  runs alternate.
+* **Border.** A coloured border marks the run's difficulty in every condition, including `MANUAL`:
+  Okabe-Ito sky blue (86,180,233) or vermillion (213,94,0), shown to participants as Blue and
+  Orange. One colour means the same difficulty throughout a participant's session, and the colours
+  are swapped for half of the participants. This pair stays distinct under simulated colour
+  blindness; blue and green do not.
+* **What participants are told.** A blue or orange border shows which type of run they are in, the
+  two types differ in how difficult the samples are, and the automation's accuracy may also differ
+  between them and may change from block to block. They are not told which colour is harder, nor
+  how the aid's accuracy changes.
+* **Run screens.** Each run starts with a "RUN n OF 8" screen that already has the new border. It
+  waits for a key press, so it also serves as a break.
+* **Fixed schedules.** Each run has 25 BLACK and 25 WHITE samples. Aid correctness is scheduled in
+  advance with exact counts, e.g. 33, 32, 33 and 32 correct in the four hard runs of `SHARED`. Aid
+  errors are split over BLACK and WHITE as evenly as possible, and the trial order is shuffled.
+* **Names.** `CALIBRATION` is called a manual block on screen, so that participants do not try to
+  influence the calibration. Keep it that way, and do not show the condition names.
+
+### Questions
+
+* **Propensity to trust.** Six items (Merritt et al., 2013), answered from 1 to 5 before the
+  instruction slides (`run_propensity()`). `ptt_distrust` is reverse scored. A session that starts
+  without saved answers asks the items before its first block. The items, their order and the
+  1-5 scale (strongly disagree to strongly agree) match the paper's appendix word for word.
+* **After every block:** percentage sliders. `CALIBRATION` and `MANUAL` ask for self-accuracy.
+  Aided blocks ask for the aid's accuracy only: overall, in the blue runs and in the orange runs.
+* **After every aided block:** the 6-item trust questionnaire.
 
 ### Calibration (QUEST+)
 
@@ -77,38 +118,26 @@ cannot (see [TIMING_VALIDATION.md](TIMING_VALIDATION.md)). `--allow-no-vsync` (R
   prints the levels and a warning when the easy level is capped.
 * **Settings choice.** The simulation (`calibration_sim/simulation_results.md`) compared
   min-entropy and target-variance selection, empirical and diffuse priors, cap rules,
-  300/400/500 trials and the previous two-staircase method. Rebuild the prior with
+  300/380/400/500 trials and the previous two-staircase method. With the shipped settings and
+  380 trials, true accuracy at the hard level is within 3 points of 65% for 63% of simulated
+  participants (65% with 400 trials), with a median error of 2.2 points for both. Rebuild the prior with
   `python calibration_sim/fit_prior.py` and rerun the simulation with
   `python calibration_sim/simulate_calibration.py`.
 
-### Aided runs
-
-| Run type | Aid accuracy, hard trials | Aid accuracy, easy trials | Overall |
-|---|---|---|---|
-| shared | 65% | 95% | 80% |
-| complementary | 95% | 65% | 80% |
-| independent | 80% | 80% | 80% |
-
-* **Fixed schedules.** Aid correctness is scheduled in advance. Each run has exactly 80
-  aid-correct trials, with BLACK/WHITE balanced 25/25 within each difficulty.
-* **Exact totals.** Counts alternate across a type's 4 runs (shared hard 33, 32, 33, 32 of 50),
-  so each type's totals are exact.
-* **Border cue.** A coloured border marks the run type on every screen of the run: Okabe-Ito
-  sky blue (86,180,233), yellow (240,228,66) or vermillion (213,94,0), shown to participants as Blue,
-  Yellow and Orange. This is the Okabe-Ito triple that stays most distinct under simulated colour
-  blindness of each type. Participants learn only that each
-  colour is one of three run types (label-only cue).
-* **Introductions.** The full aid instructions appear before the first run. Later runs open
-  with a "RUN n OF 12" screen.
-
 ### Counterbalancing
 
-* **Cycle.** 36 participants: 6 orders of the three run types × 3 colour mappings (cyclic
-  Latin square) × 2 key mappings (D/J). The allocation is predictable, with no shuffling.
-* **Rows.** Participant 1 gets order 1 × colours 1 × standard keys; participant 2 the same
-  with flipped keys. The table repeats from participant 37.
-* **Run order.** The 12 runs are 4 rotations of the base order, e.g. `SCI|CIS|ISC|SCI`,
-  so no type occurs twice in a row.
+* **Cycle.** 48 participants: all 24 orders of the four conditions × 2 key mappings (D/J). The
+  table repeats from participant 49. The allocation is predictable, with no shuffling.
+* **Orders.** The 24 orders form six 4 × 4 Latin squares, so each condition is in each position
+  once in every four participants (1–4, 5–8, ...).
+* **Keys and colours.** The 2 key mappings and 2 colour mappings are crossed: every group of four
+  has all four combinations, and the cycle has 12 participants in each.
+* **Starting difficulty.** The blocks of a session start easy, hard, hard, easy or the reverse, so
+  two conditions start easy and two start hard for every participant. Over the cycle, starting
+  difficulty is balanced against condition, position, keys, colours, and condition × position
+  within each key mapping and each colour mapping.
+* **Sample size.** Recruit in multiples of 48 for full balance. After 24 participants all 24 orders
+  have been used once.
 
 ## Output
 
@@ -116,17 +145,25 @@ Each launch writes to `output/`. `<ts>` is the launch timestamp, plus `_PILOT` i
 
 | File | Contents |
 |---|---|
-| `results_pNNN_<ts>_bXX_<BLOCK>.csv` | trials of one block |
+| `results_pNNN_<ts>_PROPENSITY.csv` | the six propensity-to-trust answers, raw and scored |
+| `results_pNNN_<ts>_bXX_<BLOCK>.csv` | trials of one block (refreshed after every run) |
 | `results_pNNN_<ts>_b00_ALL.csv` | all trials of the launch (refreshed after every block) |
 | `results_pNNN_<ts>_b00_POSTBLOCK_SLIDERS_ALL.csv` / `..._POSTBLOCK_ALL.csv` | sliders / trust questionnaire |
 | `calibration_pNNN_<ts>_PF.csv` | QUEST+ posterior summary, targets, `easy_capped`, predicted accuracies |
-| `results_pNNN_<ts>_bXX_MANUAL_*_MANUAL_CHECK.csv` | accuracy by difficulty in each manual check block |
+| `results_pNNN_<ts>_bXX_MANUAL_CHECK.csv` | accuracy by difficulty in the `MANUAL` block |
 | `results_pNNN_<ts>_DISPLAY_CHECK.csv` | the launch's vsync check: sync mode, refresh, flip-interval statistics, driver, versions |
+
+If a session is aborted in the middle of a block, that block's own file keeps its finished runs.
+They are not in the `_b00_ALL` export and are not collated, because the block is repeated when
+the session resumes.
 
 Main trial fields:
 
-* `block_type`, `run_idx`, `run_type`, `border_colour`
-* `counterbalance_row`, `run_order_idx`, `colour_mapping_idx`, `run_sequence`
+* `block_type` (`CALIBRATION`/`MANUAL`/`AIDED`)
+* `condition` (`manual`/`shared`/`independent`/`complementary`; blank for calibration)
+* `run_idx` (1–8 within a block), `border_colour` (`skyblue`/`vermillion`), `start_difficulty`
+  (difficulty of the block's first run)
+* `counterbalance_row`, `condition_order_idx`, `block_order`, `colour_mapping_idx`
 * `difficulty` (`warmup`/`calibration`/`hard`/`easy`), `delta_used`, `delta_hard`, `delta_easy`
 * `easy_capped`, `calibration_source` (`current`, `file`, or `fallback` when no calibration was found)
 * `qp_is_warmup`, `qp_delta_chosen`
@@ -139,7 +176,8 @@ Main trial fields:
 `Rscript collate_data.R output data` writes the following to `data/`:
 
 * `data_complementarity_all.csv`, `data_complementarity.csv`
-* `..._sliders_all.csv`, `..._postrun_all.csv`, `..._calibration.csv`, `..._display_checks.csv`
+* `..._sliders_all.csv`, `..._trust_all.csv`, `..._propensity.csv`, `..._calibration.csv`,
+  `..._display_checks.csv`
 * `input_manifest.csv` (MD5s) and `source_checksums.csv`
 
 Then `Rscript tests/validate_collated_data.R data` checks the data contract.
@@ -156,6 +194,8 @@ Collation rules:
 * Trial, slider and trust exports must belong to the same launch.
 * A participant may have several launches, but each block only once. Move an unwanted
   duplicate out of `output/`.
+* If a participant answered the propensity items more than once, the most recent set is used. A
+  missing set is a warning in collation and a failure in the data-contract check.
 * Pilot launches are skipped unless `--include-pilot` is given.
 
 ## Response timing
@@ -217,12 +257,13 @@ On macOS, enable Input Monitoring for the launching application (Terminal or R/R
 
 ```sh
 $PY python/capture_instruction_screenshots.py --overwrite
-$PY python/capture_virus_task_screenshots.py --overwrite --participant 1   # --all-runs for all 12 runs
+$PY python/capture_virus_task_screenshots.py --overwrite --participant 1   # --all-runs for all 8 runs per block
 $PY python/build_screenshot_deck.py --overwrite
 ```
 
 * Screenshots render at 1512x982 by default.
-* Each run's screens carry its border colour.
+* Each run's screens carry its border colour. By default the first two runs of each block are
+  rendered (one of each colour).
 * The outputs are ignored by git. The deck builder needs `pandoc` and Pillow.
 
 ## Author

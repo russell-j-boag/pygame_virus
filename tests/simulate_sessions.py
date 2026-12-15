@@ -1,13 +1,15 @@
 """Simulated participants through the real virus task code, then the whole data chain.
 
 Each participant runs complete launches of ``run_experiment`` (CALIBRATION ->
-MANUAL_PRE -> RUN01-RUN12 -> MANUAL_POST) under the SDL dummy driver. The
+MANUAL, SHARED, INDEPENDENT and COMPLEMENTARY in the participant's order) under
+the SDL dummy driver. The first participant answers the propensity items in a
+separate --propensity launch, the others at the start of the session. The
 native keyboard, pygame clock and display are replaced by VsyncFakeTiming
 (tests/fake_timing.py): frames are locked to a simulated 60 Hz vblank (the lab
 monitors) and key events carry their own timestamps on the RT clock.
 
-Participant model (seeded): on aided runs the participant follows the aid with
-a probability that depends on run type x difficulty (FOLLOW); otherwise the
+Participant model (seeded): in aided blocks the participant follows the aid with
+a probability that depends on condition x difficulty (FOLLOW); otherwise the
 answer is correct with the Weibull probability at the trial's actual dot
 imbalance, using the participant's own psychometric function (so the QUEST+
 calibration has something real to find). RT = 0.25 s + lognormal (median
@@ -15,8 +17,8 @@ calibration has something real to find). RT = 0.25 s + lognormal (median
 
 Edge cases are injected at fixed rates (EDGE_RATES, at least MIN_PER_LABEL
 each per participant) and logged in ground_truth.csv. One participant (the
-last) is hard-quit (Alt+Q) in the middle of RUN05 and resumed with
---start-block RUN05, as the interactive pilot does.
+last) is hard-quit (Alt+Q) in the second run of their third condition and
+resumed with --start-block at that condition, as the interactive pilot does.
 
 Then: every output row is compared with ground truth, collate_data.R builds
 <outdir>/data, and the data contract (tests/validate_collated_data.R), DMC
@@ -61,14 +63,14 @@ from fake_timing import VsyncFakeTiming  # noqa: E402
 
 SIM_REFRESH_HZ = 60.0
 DRAW_S = 0.004
-# Participants 1, 16, 35: counterbalance rows 1/16/35 = run orders 1/3/6, colour mappings 1/2/3,
-# standard / flipped / standard keys.
-DEFAULT_PARTICIPANTS = (1, 16, 35)
-ABORT_BLOCK, ABORT_TRIAL = "RUN05", 4
+# Participants 1-4: the first Latin square, so each condition comes first once and each
+# key x colour combination occurs once.
+DEFAULT_PARTICIPANTS = (1, 2, 3, 4)
+ABORT_SESSION_IDX, ABORT_TRIAL_IN_RUN = 4, 4   # third condition; 4th trial of its second run
 RT_SHIFT_S = 0.25
 RT_SIGMA = 0.45
 RT_SCALE = {"hard": 0.75, "easy": 0.55}       # median RT = shift + scale
-FOLLOW = {                                     # P(follow aid) by run type x difficulty
+FOLLOW = {                                     # P(follow aid) by condition x difficulty
     ("complementary", "hard"): 0.70, ("complementary", "easy"): 0.20,
     ("independent", "hard"): 0.50, ("independent", "easy"): 0.20,
     ("shared", "hard"): 0.30, ("shared", "easy"): 0.20,
@@ -84,7 +86,7 @@ STALLS = {"stall_8ms": .008, "stall_20ms": .020, "stall_50ms": .050}
 TOL = 1e-9
 GT_FIELDS = (
     "participant_id", "launch", "run_timestamp", "block", "trial", "global_trial", "edge_case",
-    "difficulty", "run_type", "stimulus", "delta", "aid_label", "followed_aid", "chosen", "planned_key",
+    "condition", "run_idx", "difficulty", "border_colour", "stimulus", "delta", "aid_label", "followed_aid", "chosen", "planned_key",
     "planned_key_timestamp_s", "planned_rt_s", "expected_onset_s", "expected_rt_s", "expected_response",
     "expected_correct", "expected_n_ignored", "stall_s", "n_flips", "expected_n_late_flips",
     "expected_max_flip_interval_s", "n_motion_steps", "exported",
@@ -223,10 +225,9 @@ class SessionSimulator:
         label = self.edges.get(c["global_trial"], "normal")
         difficulty = plan["difficulty"] if plan["difficulty"] in ("hard", "easy") else (
             "hard" if c["delta"] < 0.04 else "easy")
-        run_type = cfg.get("RUN_TYPE") if task.is_run_block(cfg) else None
         followed = None
-        if run_type is not None:
-            followed = bool(self.p.rng.random() < FOLLOW[(run_type, difficulty)])
+        if task.is_aided_block(cfg):
+            followed = bool(self.p.rng.random() < FOLLOW[(cfg["CONDITION"], difficulty)])
         if followed:
             chosen = c["aid_label"]
         else:
@@ -273,7 +274,7 @@ class SessionSimulator:
         c["gt"] = dict(
             participant_id=self.p.pid, launch=self.launch, run_timestamp=c["run_timestamp"], block=cfg["name"],
             trial=c["trial"], global_trial=c["global_trial"], edge_case=label, difficulty=plan["difficulty"],
-            run_type=run_type or "", stimulus=c["stimulus"], delta=c["delta"], aid_label=c["aid_label"] or "",
+            condition=cfg["CONDITION"] or "", run_idx=plan.get("run_idx", ""), stimulus=c["stimulus"], delta=c["delta"], aid_label=c["aid_label"] or "",
             followed_aid="" if followed is None else followed, chosen=chosen,
             planned_key="" if planned_ts is None else key, planned_key_timestamp_s=planned_ts, planned_rt_s=rt,
             expected_onset_s=w.onset_s,
@@ -286,6 +287,9 @@ class SessionSimulator:
         t = self.timing
         g = self.ctx["gt"]
         t.stall_s = 0.0
+        drawn = set(t.borders)                                   # border on this trial's frames
+        t.borders.clear()
+        names = {rgb: name for name, rgb in task.RUN_BORDER_COLOURS}
         frames_per_flip = math.ceil((DRAW_S + g["stall_s"]) / t.period - 1e-9)
         n_intervals = len(t.flips) - 1
         g.update(
@@ -294,6 +298,7 @@ class SessionSimulator:
             expected_n_late_flips=n_intervals if frames_per_flip > 1 else 0,
             expected_max_flip_interval_s=frames_per_flip * t.period if n_intervals > 0 else None,
             n_motion_steps=t.motion_steps,
+            border_colour="|".join(sorted(names[b] if b else "" for b in drawn)),
             exported=True,
         )
         self.gt.append(g)
@@ -337,15 +342,19 @@ class SessionSimulator:
                     ("show_feedback_screen", lambda **k: advance(0.6)),
                     ("show_block_complete_screen", lambda *a, **k: advance(1.0)),
                     ("run_slider_question_screen", lambda **k: int(rng.integers(0, 101))),
-                    ("run_likert_question", lambda *a, **k: int(rng.integers(1, 8))),
-                    ("run_questionnaire_intro_screen", lambda **k: None),
+                    ("run_likert_question", lambda *a, **k: int(rng.integers(
+                        task.QUESTION_SCALE_MIN, task.QUESTION_SCALE_MAX + 1))),
+                    ("run_questionnaire_intro_screen", lambda *a, **k: None),
                 ):
                     stack.enter_context(patch.object(task, name, value))
                 stack.enter_context(patch.object(pygame.time, "Clock", return_value=t))
                 stack.enter_context(patch.object(pygame.event, "set_grab"))
                 stack.enter_context(patch.object(pygame.mouse, "set_visible"))
                 try:
-                    task.run_experiment(args, t)
+                    if args.propensity:
+                        task.run_propensity_only(args)
+                    else:
+                        task.run_experiment(args, t)
                 except SystemExit:
                     pass
         finally:
@@ -356,19 +365,29 @@ class SessionSimulator:
                 raise RuntimeError("Abort was not triggered")
             for g in self.gt[first_gt:]:
                 if g["block"] == abort[0]:
-                    g["exported"] = False                # partial block: not in the exports
+                    g["exported"] = False                # partial block: only in its own block file
 
 
-def run_participant(pid, outdir, pilot, seed, abort, render):
+def abort_point(pid, pilot):
+    """(block name, trial) at which the quit-and-resume participant quits."""
+    block = task.build_blocks_for_participant(pid, pilot=pilot)[ABORT_SESSION_IDX - 1]
+    return block["name"], block["RUN_N_TRIALS"] + ABORT_TRIAL_IN_RUN
+
+
+def run_participant(pid, outdir, pilot, seed, abort, render, separate_propensity=False):
     p = Participant.make(pid, seed)
     sim = SessionSimulator(p, outdir, pilot, render=render)
     suffix = ["--pilot"] if pilot else []
     t0 = time.perf_counter()
+    stamp = f"202703{1 + pid // 24:02d}_{pid % 24:02d}"
+    if separate_propensity:
+        sim.run_launch(suffix + ["--propensity"], f"{stamp}0000", "propensity")
     if abort:
-        sim.run_launch(suffix, f"20270301_{pid:02d}0000", "first", abort=(ABORT_BLOCK, ABORT_TRIAL))
-        sim.run_launch(suffix + ["--start-block", ABORT_BLOCK], f"20270301_{pid:02d}3000", "resumed")
+        point = abort_point(pid, pilot)
+        sim.run_launch(suffix, f"{stamp}1000", "first", abort=point)
+        sim.run_launch(suffix + ["--start-block", point[0]], f"{stamp}3000", "resumed")
     else:
-        sim.run_launch(suffix, f"20270301_{pid:02d}0000", "only")
+        sim.run_launch(suffix, f"{stamp}1000", "only")
     wall = time.perf_counter() - t0
     return sim, wall
 
@@ -397,6 +416,13 @@ def compare(sims, outdir):
             problems.append(f"p{g['participant_id']} {g['block']} t{g['trial']} ({g['edge_case']}): {msg}")
         checked["mismatches"] += 1
 
+    # Partial blocks of an aborted launch: their own file holds every finished run.
+    partial = {}
+    for path in sorted((Path(outdir) / "output").glob("results_p*_b0[1-9]_*.csv")):
+        if path.stem.split("_")[-1] in task.SESSION_BLOCK_NAMES:
+            for r in read_csv(path):
+                partial[(int(r["participant_id"]), r["run_timestamp"], r["block"], int(r["trial"]))] = r
+
     for sim in sims:
         for g in sim.gt:
             key = (g["participant_id"], g["run_timestamp"], g["block"], g["trial"])
@@ -405,6 +431,10 @@ def compare(sims, outdir):
                 if r is not None:
                     bad(g, "partial block of an aborted launch was exported")
                 checked["aborted_not_exported"] += 1
+                saved = partial.get(key)
+                if (saved is not None) != (g["run_idx"] == 1):
+                    bad(g, "the aborted block's own file should hold its finished run and nothing else")
+                checked["aborted_run_saved_in_block_file"] += saved is not None
                 continue
             if r is None:
                 bad(g, "missing from the exports")
@@ -418,6 +448,11 @@ def compare(sims, outdir):
                 bad(g, f"correct {r['correct']} != {g['expected_correct']}")
             if r["stimulus"] != g["stimulus"] or (r["aid_label"] or "") != g["aid_label"]:
                 bad(g, "stimulus/aid label differ from what was shown")
+            if (r["condition"], r["run_idx"], r["difficulty"]) != (
+                    g["condition"], str(g["run_idx"]), g["difficulty"]):
+                bad(g, "condition/run/difficulty differ from the trial's plan")
+            if r["border_colour"] != g["border_colour"]:
+                bad(g, f"border {r['border_colour']!r} != border drawn {g['border_colour']!r}")
             onset, ts, rt_s = num(r["stimulus_onset_s"]), num(r["response_timestamp_s"]), num(r["rt_s"])
             if abs(onset - g["expected_onset_s"]) >= TOL:
                 bad(g, f"onset {onset!r} != first flip {g['expected_onset_s']!r}")
@@ -493,7 +528,8 @@ def simulate(participants=DEFAULT_PARTICIPANTS, outdir="simulation_output", pilo
     try:
         for i, pid in enumerate(participants):
             do_abort = abort and i == len(participants) - 1
-            sim, wall = run_participant(pid, outdir, pilot, seed, do_abort, render)
+            sim, wall = run_participant(pid, outdir, pilot, seed, do_abort, render,
+                                        separate_propensity=(i == 0))
             sims.append(sim)
             walls[pid] = wall
     finally:

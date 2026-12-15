@@ -7,7 +7,7 @@
 # (manifest hashes, observation mask, contiguous trials), response_observed() in
 # R/shared_pmdc.R, and the per-study data checks of R/time_pressure.R (tp_data)
 # and R/virus_atc.R (vat_data), adapted to this design (deadline 5 s, Aid NONE on
-# manual trials, run type constant within each aided block). Exit 1 on failure.
+# manual trials, one condition per block, one difficulty and border colour per run). Exit 1 on failure.
 
 suppressPackageStartupMessages(library("jsonlite"))
 
@@ -71,17 +71,21 @@ check(all(d$timeout | (is.finite(d$rt) & d$rt <= d$deadline)), "answered RT not 
 check(all(d$observe == (d$timeout | d$rt >= RT_MIN_S)), "observe != timeout | rt >= 0.2")
 check(all(!d$timeout | (is.infinite(d$rt) & is.na(d$R))), "timeouts must have rt Inf and R NA (right-censored)")
 check(all((d$Aid == "NONE") == (d$block_type == "MANUAL")), "Aid NONE exactly on manual trials")
-check(all(is.na(d$run_type[d$Aid == "NONE"])) && all(d$run_type[d$Aid != "NONE"] %in%
-        c("shared", "complementary", "independent")), "run_type coding")
+check(all((d$Aid == "NONE") == (d$condition == "manual")) &&
+        all(d$condition %in% c("manual", "shared", "independent", "complementary")), "condition coding")
 check(all(d$difficulty %in% c("hard", "easy")), "difficulty coding")
 for (x in split(d, d$subjects)) {
   check(identical(as.integer(x$task_block), as.integer(cumsum(c(TRUE, diff(x$task_block) != 0)))),
         paste(x$subjects[1], "task_block not contiguous"))
-  check(length(unique(x$task_block)) == 14, paste(x$subjects[1], "expected 14 modelled blocks"))
+  check(length(unique(x$task_block)) == 4 && length(unique(x$condition)) == 4,
+        paste(x$subjects[1], "expected 4 modelled blocks, one per condition"))
   for (z in split(x, x$task_block)) {
     check(identical(as.integer(z$block_trial), seq_len(nrow(z))), paste(x$subjects[1], "block_trial order"))
-    check(length(unique(z$run_type)) == 1 && length(unique(z$border_colour)) == 1,
-          paste(x$subjects[1], "run type/border changes within a block"))
+    check(length(unique(z$condition)) == 1, paste(x$subjects[1], "condition changes within a block"))
+    runs <- split(z, z$run_idx)
+    check(length(runs) == 8 && all(vapply(runs, function(r) {
+      length(unique(r$difficulty)) == 1 && length(unique(r$border_colour)) == 1
+    }, logical(1))), paste(x$subjects[1], "needs 8 runs per block, each with one difficulty and border colour"))
   }
 }
 

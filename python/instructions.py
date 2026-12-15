@@ -50,11 +50,10 @@ PB_PAD_BASE          = 30   # matches virus_task.py (clear of the run border)
 # Run borders: must match RUN_BORDER_COLOURS / RUN_BORDER_WIDTH_BASE in virus_task.py
 RUN_BORDER_COLOURS = (
     ("skyblue", (86, 180, 233)),
-    ("yellow", (240, 228, 66)),
     ("vermillion", (213, 94, 0)),
 )
-# Names participants see on the run-types slide (vermillion looks orange).
-RUN_BORDER_LABELS = {"skyblue": "Blue", "yellow": "Yellow", "vermillion": "Orange"}
+# Names participants see on the runs slide (vermillion looks orange).
+RUN_BORDER_LABELS = {"skyblue": "Blue", "vermillion": "Orange"}
 RUN_BORDER_WIDTH_BASE = 14
 
 FONT_TITLE_BASE = 36
@@ -154,24 +153,36 @@ SLIDES = [
         "callout": "white_example",
     },
     {
-        "kind": "run_border_swatches",
-        "title": "RUN TYPES",
+        "kind": "text",
+        "title": "AUTOMATED DECISION AID",
         "body": (
-            "When the automated decision aid is available, trials are grouped into short runs. "
-            "A coloured border around the screen shows which of three types of run you are in. "
-            "Each type of run always has the same border colour, and the colour stays the same "
-            "for the whole run. The three border colours are:"
+            "Although the automation is very good, it is not perfect, and it will sometimes make incorrect "
+            "recommendations. You are free to agree or disagree with it on any trial. "
+            "Deciding whether each sample is V-BLACK or V-WHITE is always your responsibility.\n\n"
+            "Before each block, you will be told whether the automation will give advice."
+        ),
+    },
+    {
+        "kind": "run_border_swatches",
+        "title": "BLUE AND ORANGE RUNS",
+        "body": (
+            "Trials come in short runs. A blue or orange border shows which type of run you are in. "
+            "The samples in blue and orange runs differ in how difficult they are. "
+            "The automation's accuracy may also differ between blue and orange runs, "
+            "and this may change from block to block."
         ),
     },
     {
         "kind": "example_task_display",
         "callout": "border",
-        "aid_label": "BLACK",   # aided runs show the aid's recommendation, not #####
+        "aid_label": "BLACK",   # as in an aided block (manual blocks show #####)
     },
     {
         "kind": "text",
         "title": "PERFORMANCE", 
         "body": (
+            "Your goal is to make as many correct decisions as you can. "
+            "After each response you will see whether you were correct.\n\n"
             "We will keep an ongoing tally of your performance. "
             "At the end of the experiment you will receive a point-based bonus, up to $25, based on your performance score.\n\n"
             "You have 5 seconds to respond on each trial. "
@@ -710,7 +721,7 @@ def draw_example_task_slide(
 
     elif callout == "aid":
         aid_title = "Automated decision aid"
-        aid_body = "In aided runs, the aid's recommendation appears here"
+        aid_body = "In some blocks, an automated aid's recommendation appears here"
         aw, ah = measure_callout_box(aid_title, aid_body, callout_title_font, callout_body_font)
 
         rect_aid = pygame.Rect(S(80), S(95), aw, ah)
@@ -770,7 +781,7 @@ def draw_example_task_slide(
     elif callout == "border":
         draw_run_border(screen, RUN_BORDER_COLOURS[0][1])
         border_title = "Run border"
-        border_body = "In aided runs, the border colour shows which type of run you are in"
+        border_body = "The border colour shows which type of run you are in"
         bw, bh = measure_callout_box(border_title, border_body, callout_title_font, callout_body_font)
         rect_border = pygame.Rect(WIDTH - S(60) - bw, HEIGHT // 2 - bh // 2, bw, bh)
         draw_callout_box(
@@ -1185,7 +1196,7 @@ def draw_run_border(surface, colour):
 
 
 def draw_run_border_swatch_slide(screen, font_title, font_body, slide):
-    """Title, body text and the three border colours as framed swatches (label only)."""
+    """Title, body text and the two border colours as labelled, framed swatches."""
     screen.fill(BG_INSTRUCTIONS)
 
     content_x = S(120)

@@ -1,9 +1,11 @@
 """
 Random Dot Classification (Bartlett & McCarley–style): human-aid error complementarity.
 
-Session: QUEST+ calibration (hard = 65%, easy = 95% unaided accuracy) -> manual
-check block -> 12 aided runs (shared / complementary / independent aid errors,
-marked by a coloured border) -> manual check block. See README.md.
+Session: propensity-to-trust items -> QUEST+ calibration (hard = 65%, easy = 95%
+unaided accuracy) -> four counterbalanced conditions of 400 trials (manual, and
+an aid whose errors are shared with, independent of or complementary to human
+errors), each in alternating hard and easy runs of 50 marked by a coloured
+border. See README.md.
 
 Keys:
 - D/J = classify as V-BLACK or V-WHITE, counterbalanced by participant
@@ -43,20 +45,24 @@ run_ts = datetime.fromtimestamp(run_ts).strftime("%Y%m%d_%H%M%S")
 # =============================================================================
 # Complementarity design (Semester 1 2027)
 # =============================================================================
-# Session: CALIBRATION (QUEST+) -> MANUAL_PRE -> RUN01..RUN12 -> MANUAL_POST.
+# Session: CALIBRATION (QUEST+) -> MANUAL, SHARED, INDEPENDENT, COMPLEMENTARY
+# in counterbalanced order, 400 trials each.
 # Calibration estimates each participant's psychometric function and inverts it
 # at 65% (hard) and 95% (easy) unaided accuracy. Every later trial uses one of
 # those two fixed stimulus strengths (no trial-wise jitter).
 #
-# Aided runs (100 trials: 50 hard, 50 easy) differ only in where the aid's
-# errors fall. Aid accuracy (hard, easy):
+# Each condition is 8 runs of 50 trials, alternating hard and easy. A blue or
+# orange border marks the run's difficulty in every condition, MANUAL included.
+# Participants are told that the two colours differ in difficulty and that the
+# aid's accuracy may differ between them, but not which colour is harder.
+#
+# The aided conditions differ only in where the aid's errors fall. Aid accuracy
+# (hard, easy):
 #   shared         .65 / .95  (aid errs where people err)
-#   complementary  .95 / .65  (aid errs where people are right)
 #   independent    .80 / .80
-# Every run is exactly 80% aid-correct; across a type's 4 runs the hard/easy
-# accuracies are exact (e.g. shared hard 33,32,33,32 of 50 = 65%).
-# A coloured border marks the run type. Participants are told only that the
-# colour shows which of three run types they are in (label only).
+#   complementary  .95 / .65  (aid errs where people are right)
+# The aid is 80% correct overall in each. Counts are exact per condition (e.g.
+# shared hard runs have 33, 32, 33 and 32 of 50 aid-correct trials = 130/200).
 
 TRIAL_DEADLINE_MS = 5000          # one deadline throughout (matches the prior data)
 
@@ -66,7 +72,7 @@ DIFFICULTY_LEVELS = ("hard", "easy")
 
 # QUEST+ calibration
 CALIBRATION_WARMUP_TRIALS = 20     # easy practice trials, excluded from the fit
-CALIBRATION_FIT_TRIALS = 400       # QUEST+ trials used for the fit
+CALIBRATION_FIT_TRIALS = 380       # QUEST+ trials used for the fit
 CALIBRATION_WARMUP_DELTA_RANGE = (0.20, 0.08)   # descending easy deltas during warm-up
 QP_SELECTION = "target_variance"   # chosen by calibration_sim ("min_entropy" = QUEST+ default)
 QP_N_BEST = 3                      # random choice among the n best stimuli
@@ -77,105 +83,126 @@ QP_PRIOR_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibr
 FALLBACK_DELTA_HARD = 60 / 3600    # ~0.0167
 FALLBACK_DELTA_EASY = 288 / 3600   # 0.08
 
-MANUAL_N_TRIALS = 100
-RUN_N_TRIALS = 100
-RUNS_PER_TYPE = 4
-RUN_AID_OVERALL_ACCURACY = 0.80
+RUNS_PER_BLOCK = 8                 # alternating hard/easy runs in each condition
+RUN_N_TRIALS = 50
+CONDITION_N_TRIALS = RUNS_PER_BLOCK * RUN_N_TRIALS
 
-RUN_TYPES = {
-    # run type: aid accuracy on (hard, easy) trials
+MAIN_BLOCK_NAMES = ("MANUAL", "SHARED", "INDEPENDENT", "COMPLEMENTARY")
+AIDED_BLOCK_NAMES = ("SHARED", "INDEPENDENT", "COMPLEMENTARY")
+CONDITION_BY_BLOCK = {name: name.lower() for name in MAIN_BLOCK_NAMES}   # data column `condition`
+AID_ACCURACY = {
+    # condition: aid accuracy on (hard, easy) trials
     "shared": (0.65, 0.95),
-    "complementary": (0.95, 0.65),
     "independent": (0.80, 0.80),
+    "complementary": (0.95, 0.65),
 }
-RUN_TYPE_ORDER = ("shared", "complementary", "independent")
 
-# Okabe-Ito sky blue, yellow and vermillion: the triple that stays most distinct
-# under simulated protanopia, deuteranopia and tritanopia (worst pair ~24 dE2000,
-# each ~24 from the grey background). Yellow and vermillion are near the TOO SLOW
-# and INCORRECT feedback hues; the feedback words sit on a dark panel. The data
-# use these names; participants see them labelled Blue, Yellow and Orange
-# (RUN_BORDER_LABELS in instructions.py).
+# Okabe-Ito sky blue and vermillion: easy to tell apart under simulated
+# protanopia, deuteranopia and tritanopia (worst case 52 dE2000, against 12 for
+# blue and bluish green). Vermillion is near the INCORRECT feedback hue; the
+# feedback words sit on a dark panel. The data use these names; participants see
+# them called blue and orange (RUN_BORDER_LABELS).
 RUN_BORDER_COLOURS = (
     ("skyblue", (86, 180, 233)),
-    ("yellow", (240, 228, 66)),
     ("vermillion", (213, 94, 0)),
 )
+RUN_BORDER_LABELS = {"skyblue": "blue", "vermillion": "orange"}
 RUN_BORDER_WIDTH_BASE = 14
 
-POSTRUN_LIKERT_ON = True           # 6-item trust questionnaire after every run
+POSTBLOCK_TRUST_ON = True          # 6-item trust questionnaire after every aided block
 
 # Pilot mode (--pilot): short session for end-to-end checks; files and the
-# run_timestamp field are suffixed with _PILOT.
+# run_timestamp field are suffixed with _PILOT. Runs of 10 keep the aid's
+# accuracies exact (26/40 = 65%, 32/40 = 80%, 38/40 = 95%).
 PILOT_SETTINGS = {
     "CALIBRATION_WARMUP_TRIALS": 10,
     "CALIBRATION_FIT_TRIALS": 50,
-    "MANUAL_N_TRIALS": 20,
     "RUN_N_TRIALS": 10,
 }
 PILOT_SUFFIX = "_PILOT"
 
 # ---------------- Counterbalancing ----------------------------------------
-# 36-participant cycle = 6 base orders of the three run types x 3 colour
-# mappings (cyclic Latin square) x 2 key mappings. Participant 1 is
-# order 1 x colours 1 x standard keys; participant 2 the same with flipped keys.
-RUN_TYPE_PERMUTATIONS = tuple(itertools.permutations(RUN_TYPE_ORDER))
-COLOUR_MAPPINGS = tuple(
-    {run_type: RUN_BORDER_COLOURS[(i + shift) % len(RUN_BORDER_COLOURS)]
-     for i, run_type in enumerate(RUN_TYPE_ORDER)}
-    for shift in range(len(RUN_BORDER_COLOURS))
+# 48-participant cycle = 24 condition orders x 2. The orders are six consecutive
+# 4-row Latin squares (left cosets of the Klein four-group), as in
+# pygame_aid_confidence, so every 4 participants are position-balanced.
+#   keys       alternate from row to row, reversed in the second 24 rows
+#              (each order is used once with each key mapping)
+#   colours    change every 2 rows, starting with mapping 2 in squares 2-4, so
+#              every 4 participants have each key x colour combination once
+#   first run  the four blocks of a session start easy-hard-hard-easy or
+#              hard-easy-easy-hard, so two conditions start hard and two easy.
+#              The pattern follows the key mapping in squares 1-3 and opposes
+#              it in squares 4-6.
+# Over 48 rows, starting difficulty is balanced against condition, position,
+# keys and colours, and within condition x position x keys and condition x
+# position x colours (tests/test_response_timing.py checks every one).
+COUNTERBALANCE_CYCLE_N = 48
+_KLEIN_FOUR = ((0, 1, 2, 3), (1, 0, 3, 2), (2, 3, 0, 1), (3, 2, 1, 0))
+_COLOUR_SHIFT_BY_SQUARE = (0, 1, 1, 1, 0, 0)
+_START_SHIFT_BY_SQUARE = (0, 0, 0, 1, 1, 1)
+START_DIFFICULTY_PATTERNS = (
+    ("easy", "hard", "hard", "easy"),
+    ("hard", "easy", "easy", "hard"),
 )
-COUNTERBALANCE_CYCLE_N = len(RUN_TYPE_PERMUTATIONS) * len(COLOUR_MAPPINGS) * 2
+COLOUR_MAPPINGS = (
+    {"hard": RUN_BORDER_COLOURS[0], "easy": RUN_BORDER_COLOURS[1]},
+    {"hard": RUN_BORDER_COLOURS[1], "easy": RUN_BORDER_COLOURS[0]},
+)
+
+
+def build_condition_orders():
+    orders = []
+    seen = set()
+    for perm in itertools.permutations(range(len(MAIN_BLOCK_NAMES))):
+        if perm in seen:
+            continue
+        for h in _KLEIN_FOUR:
+            coset_member = tuple(h[p] for p in perm)
+            seen.add(coset_member)
+            orders.append(tuple(MAIN_BLOCK_NAMES[i] for i in coset_member))
+    return tuple(orders)
+
+
+CONDITION_ORDERS = build_condition_orders()
 
 
 def build_counterbalance_table():
-    return tuple(
-        {"run_order_idx": order_idx, "colour_mapping_idx": colour_idx, "key_flip": key_flip}
-        for order_idx in range(len(RUN_TYPE_PERMUTATIONS))
-        for colour_idx in range(len(COLOUR_MAPPINGS))
-        for key_flip in (False, True)
-    )
+    rows = []
+    n_orders = len(CONDITION_ORDERS)
+    for i in range(COUNTERBALANCE_CYCLE_N):
+        order_idx = i % n_orders
+        square, row_in_square = divmod(order_idx, 4)
+        key_flip = (i // n_orders + i) % 2
+        rows.append({
+            "counterbalance_row": i + 1,
+            "condition_order_idx": order_idx + 1,
+            "key_flip": bool(key_flip),
+            "colour_mapping_idx": (row_in_square // 2 + _COLOUR_SHIFT_BY_SQUARE[square]) % 2 + 1,
+            "start_pattern_idx": (key_flip + _START_SHIFT_BY_SQUARE[square]) % 2 + 1,
+        })
+    return tuple(rows)
 
 
 COUNTERBALANCE_TABLE = build_counterbalance_table()
-if len(COUNTERBALANCE_TABLE) != COUNTERBALANCE_CYCLE_N:
-    raise RuntimeError(
-        f"Expected {COUNTERBALANCE_CYCLE_N} counterbalance rows, found {len(COUNTERBALANCE_TABLE)}."
-    )
-
-
-def counterbalance_cycle_index(participant_id: int) -> int:
-    return (int(participant_id) - 1) % COUNTERBALANCE_CYCLE_N
+if len(CONDITION_ORDERS) != 24 or len(set(CONDITION_ORDERS)) != 24:
+    raise RuntimeError("Expected 24 distinct condition orders.")
 
 
 def counterbalance_allocation_for_participant(participant_id: int):
-    cycle_idx = counterbalance_cycle_index(participant_id)
-    row = COUNTERBALANCE_TABLE[cycle_idx]
-    return {
-        "cycle_idx": cycle_idx,
-        "counterbalance_row": cycle_idx + 1,
-        **row,
-        "base_order": RUN_TYPE_PERMUTATIONS[row["run_order_idx"]],
-        "colour_mapping": COLOUR_MAPPINGS[row["colour_mapping_idx"]],
-    }
+    """Counterbalance row (1-based ids), block order, colours and starting difficulties."""
+    row = dict(COUNTERBALANCE_TABLE[(int(participant_id) - 1) % COUNTERBALANCE_CYCLE_N])
+    order = CONDITION_ORDERS[row["condition_order_idx"] - 1]
+    row["block_order"] = order
+    row["block_order_str"] = "|".join(order)
+    row["colour_mapping"] = COLOUR_MAPPINGS[row["colour_mapping_idx"] - 1]
+    row["start_difficulties"] = START_DIFFICULTY_PATTERNS[row["start_pattern_idx"] - 1]
+    return row
 
 
-def run_type_sequence(base_order, runs_per_type=RUNS_PER_TYPE):
-    """
-    Cycles of the three run types, each cycle a rotation of the base order:
-    XYZ | YZX | ZXY | XYZ ... No type ever occurs twice in a row.
-    """
-    n = len(base_order)
-    seq = []
-    for cycle in range(runs_per_type):
-        shift = cycle % n
-        seq.extend(base_order[shift:] + base_order[:shift])
-    return tuple(seq)
-
-
-def run_sequence_label(sequence):
-    letters = "".join(t[0].upper() for t in sequence)
-    return "|".join(letters[i:i + 3] for i in range(0, len(letters), 3))
+def run_difficulty(start_difficulty, run_idx):
+    """Difficulty of run ``run_idx`` (1-based): the runs alternate from the block's first one."""
+    other = DIFFICULTY_LEVELS[1 - DIFFICULTY_LEVELS.index(start_difficulty)]
+    return start_difficulty if run_idx % 2 == 1 else other
 
 
 def _cumulative_counts(rate, n_per_run, occurrence):
@@ -184,25 +211,10 @@ def _cumulative_counts(rate, n_per_run, occurrence):
     return int(math.floor(target * (occurrence + 1) + 0.5)) - int(math.floor(target * occurrence + 0.5))
 
 
-def aid_correct_counts(run_type, occurrence, n_trials):
-    """
-    Number of aid-correct trials for (hard, easy) in the `occurrence`-th run (0-based)
-    of this type. Each run totals round(0.8 * n_trials); counts alternate across
-    occurrences (e.g. 33/47 then 32/48) so that each type's totals are exact.
-    """
-    acc_hard, acc_easy = RUN_TYPES[run_type]
-    n_hard = n_trials // 2
-    n_easy = n_trials - n_hard
-    total = int(math.floor(RUN_AID_OVERALL_ACCURACY * n_trials + 0.5))
-    if acc_hard <= acc_easy:
-        hard = _cumulative_counts(acc_hard, n_hard, occurrence)
-        easy = total - hard
-    else:
-        easy = _cumulative_counts(acc_easy, n_easy, occurrence)
-        hard = total - easy
-    hard = max(0, min(n_hard, hard))
-    easy = max(0, min(n_easy, easy))
-    return hard, easy
+def aid_correct_counts(condition, difficulty, n_trials, n_runs=RUNS_PER_BLOCK // 2):
+    """Aid-correct trials in each of a condition's runs of one difficulty (exact in total)."""
+    rate = AID_ACCURACY[condition][DIFFICULTY_LEVELS.index(difficulty)]
+    return tuple(_cumulative_counts(rate, n_trials, occurrence) for occurrence in range(n_runs))
 
 
 def _balanced_colours(n, black_first=True):
@@ -210,41 +222,44 @@ def _balanced_colours(n, black_first=True):
     return [first] * ((n + 1) // 2) + [second] * (n // 2)
 
 
-def build_run_schedule(run_type, occurrence, n_trials, rng=random):
+def build_run_schedule(condition, difficulty, occurrence, n_trials, rng=random):
     """
-    Shuffled trial plan for one aided run: half hard, half easy; BLACK/WHITE
-    balanced within difficulty and as evenly as possible within each
-    difficulty x aid-correct cell; exact aid-correct counts per difficulty.
+    Shuffled trial plan for one run: one difficulty, BLACK/WHITE balanced. In an
+    aided condition, `occurrence` (0-based, among the condition's runs of this
+    difficulty) sets the exact number of aid errors, which are split over BLACK
+    and WHITE as evenly as possible within the run and over the condition.
     """
-    n_hard = n_trials // 2
-    counts = dict(zip(DIFFICULTY_LEVELS, aid_correct_counts(run_type, occurrence, n_trials)))
-    n_by_difficulty = {"hard": n_hard, "easy": n_trials - n_hard}
-    trials = []
-    for d_idx, difficulty in enumerate(DIFFICULTY_LEVELS):
-        n = n_by_difficulty[difficulty]
-        n_correct = counts[difficulty]
-        black_first = (occurrence + d_idx) % 2 == 0
-        colours_correct = _balanced_colours(n_correct, black_first)
-        n_black_total = (n + 1) // 2 if black_first else n // 2
-        n_black_incorrect = n_black_total - colours_correct.count("BLACK")
-        n_incorrect = n - n_correct
-        n_black_incorrect = max(0, min(n_incorrect, n_black_incorrect))
-        colours_incorrect = ["BLACK"] * n_black_incorrect + ["WHITE"] * (n_incorrect - n_black_incorrect)
-        for stim in colours_correct:
-            trials.append({"difficulty": difficulty, "stimulus": stim, "aid_correct_planned": True})
-        for stim in colours_incorrect:
-            trials.append({"difficulty": difficulty, "stimulus": stim, "aid_correct_planned": False})
+    def plan(stimulus, n, aid_correct):
+        return [{"difficulty": difficulty, "stimulus": stimulus, "aid_correct_planned": aid_correct}
+                for _ in range(n)]
+
+    n_by_colour = {"BLACK": (n_trials + 1) // 2, "WHITE": n_trials // 2}
+    if condition == "manual":
+        trials = plan("BLACK", n_by_colour["BLACK"], None) + plan("WHITE", n_by_colour["WHITE"], None)
+    else:
+        counts = aid_correct_counts(condition, difficulty, n_trials)
+        errors_before = sum(n_trials - c for c in counts[:occurrence])
+        n_errors = n_trials - counts[occurrence]
+        # Odd error counts give the extra error to one colour and then the other.
+        odd_colour, other_colour = ("BLACK", "WHITE") if difficulty == "hard" else ("WHITE", "BLACK")
+        n_odd = (errors_before + n_errors + 1) // 2 - (errors_before + 1) // 2
+        errors = {odd_colour: n_odd, other_colour: n_errors - n_odd}
+        trials = []
+        for stimulus, n in n_by_colour.items():
+            trials += plan(stimulus, n - errors[stimulus], True) + plan(stimulus, errors[stimulus], False)
     rng.shuffle(trials)
     return trials
 
 
-def build_manual_schedule(n_trials, rng=random):
+def build_condition_schedule(condition, start_difficulty, n_trials_per_run, n_runs=RUNS_PER_BLOCK, rng=random):
+    """Trial plan for one condition: n_runs alternating runs, each with its run_idx (1-based)."""
     trials = []
-    for d_idx, difficulty in enumerate(DIFFICULTY_LEVELS):
-        n = n_trials // 2 if difficulty == "hard" else n_trials - n_trials // 2
-        for stim in _balanced_colours(n, black_first=(d_idx % 2 == 0)):
-            trials.append({"difficulty": difficulty, "stimulus": stim, "aid_correct_planned": None})
-    rng.shuffle(trials)
+    for run_idx in range(1, n_runs + 1):
+        run = build_run_schedule(condition, run_difficulty(start_difficulty, run_idx), (run_idx - 1) // 2,
+                                 n_trials_per_run, rng=rng)
+        for item in run:
+            item["run_idx"] = run_idx
+        trials += run
     return trials
 
 
@@ -272,50 +287,69 @@ BLOCK_DEFAULTS = {
     "TRIAL_FEEDBACK_ON": True,
     "TRIAL_DEADLINE_MS": TRIAL_DEADLINE_MS,
     "BLOCK_TYPE": None,
-    "RUN_IDX": None,
-    "RUN_TYPE": None,
-    "RUN_OCCURRENCE": None,
-    "BORDER_COLOUR_NAME": None,
-    "BORDER_COLOUR": None,
+    "CONDITION": None,
+    "START_DIFFICULTY": None,
+    "COLOUR_MAPPING": None,
     "AID_ACC_HARD": None,
     "AID_ACC_EASY": None,
     "N_WARMUP": 0,
+    "N_RUNS": 0,
+    "RUN_N_TRIALS": None,
+    "RUN_IDX": None,                   # set per run by run_config()
+    "BORDER_COLOUR_NAME": None,
+    "BORDER_COLOUR": None,
     "PILOT": False,
     "COUNTERBALANCE_ROW": None,
-    "RUN_ORDER_IDX": None,
+    "CONDITION_ORDER_IDX": None,
+    "BLOCK_ORDER": None,
     "COLOUR_MAPPING_IDX": None,
-    "RUN_SEQUENCE": None,
     "SESSION_IDX": None,
     "SHOW_FULL_INTRO": True,
 }
+
+
+def _condition_block(name):
+    aided = name in AIDED_BLOCK_NAMES
+    condition = CONDITION_BY_BLOCK[name]
+    acc_hard, acc_easy = AID_ACCURACY.get(condition, (None, None))
+    return dict(
+        name=name,
+        BLOCK_TYPE="AIDED" if aided else "MANUAL",
+        CONDITION=condition,
+        N_TRIALS=CONDITION_N_TRIALS,
+        N_RUNS=RUNS_PER_BLOCK,
+        RUN_N_TRIALS=RUN_N_TRIALS,
+        AUTOMATION_ON=aided,
+        SHOW_AID_MASKED=not aided,
+        AID_ACC_HARD=acc_hard,
+        AID_ACC_EASY=acc_easy,
+    )
+
 
 BLOCKS = [
     dict(name="CALIBRATION", BLOCK_TYPE="CALIBRATION",
          N_TRIALS=CALIBRATION_WARMUP_TRIALS + CALIBRATION_FIT_TRIALS,
          N_WARMUP=CALIBRATION_WARMUP_TRIALS),
-    dict(name="MANUAL_PRE", BLOCK_TYPE="MANUAL", N_TRIALS=MANUAL_N_TRIALS, SHOW_AID_MASKED=True),
-    dict(name="RUN", BLOCK_TYPE="RUN", N_TRIALS=RUN_N_TRIALS, AUTOMATION_ON=True),
-    dict(name="MANUAL_POST", BLOCK_TYPE="MANUAL", N_TRIALS=MANUAL_N_TRIALS, SHOW_AID_MASKED=True),
-]
-N_RUNS = RUNS_PER_TYPE * len(RUN_TYPE_ORDER)
-RUN_BLOCK_NAMES = tuple(f"RUN{i:02d}" for i in range(1, N_RUNS + 1))
-SESSION_BLOCK_NAMES = ("CALIBRATION", "MANUAL_PRE") + RUN_BLOCK_NAMES + ("MANUAL_POST",)
+] + [_condition_block(name) for name in MAIN_BLOCK_NAMES]
+SESSION_BLOCK_NAMES = ("CALIBRATION",) + MAIN_BLOCK_NAMES
+
+_RUNS_TEXT = (
+    "Trials come in short runs. A blue or orange border shows which type of run you are in. "
+    "The samples in blue and orange runs differ in how difficult they are."
+)
+_AID_RUNS_TEXT = (
+    "The automation's accuracy may also differ between blue and orange runs, "
+    "and this may change from block to block."
+)
 
 BLOCK_INSTRUCTIONS = {
     "CALIBRATION": {
         # Participants see this block as a manual block, so they don't try to game the staircase.
         "title": "MANUAL BLOCK",
         "slides": [
-            "You will now complete your first block of trials. There is no decision aid in this block.\n\n"
+            "You will now complete your first block of trials. There is no decision aid in this block, "
+            "and no blue or orange runs.\n\n"
             "You have 5 seconds to respond on each trial.",
-        ],
-    },
-    "MANUAL_POST": {
-        "title": "FINAL MANUAL BLOCK",
-        "slides": [
-            "The automated decision aid is now switched off.\n\n"
-            "In this final block, there is no advice shown at the top of the display.\n"
-            "There is simply a string '#####', which you should ignore.",
         ],
     },
     "MANUAL": {
@@ -323,9 +357,10 @@ BLOCK_INSTRUCTIONS = {
         "slides": [
             "In this block, there is no advice shown at the top of the display.\n"
             "There is simply a string '#####', which you should ignore.",
+            _RUNS_TEXT,
         ],
     },
-    "RUN": {
+    "AIDED": {
         "title": "AUTOMATED DECISION AID",
         "slides": [
             (
@@ -337,18 +372,19 @@ BLOCK_INSTRUCTIONS = {
                 "recommends you classify the sample as V-WHITE."
             ),
             (
-                "The automation is not perfect and can make incorrect recommendations. "
-                "In the event that the automation makes an incorrect recommendation, "
-                "it is essential that you perform the correct action. "
+                "Although the automation is very good, it is not perfect, and it will sometimes make "
+                "incorrect recommendations. You are free to agree or disagree with it on any trial. "
                 "Remember that deciding whether a sample is V-BLACK or V-WHITE "
                 "is your responsibility."
             ),
-            (
-                "From now on, trials are grouped into short runs. "
-                "A coloured border around the screen shows which type of run you are in. "
-                "There are three types of run, and each type always has the same border colour. "
-                "The colour stays the same for the whole run."
-            ),
+            f"{_RUNS_TEXT}\n\n{_AID_RUNS_TEXT}",
+        ],
+    },
+    "AIDED_AGAIN": {                   # second and third aided blocks of a session
+        "title": "AUTOMATED DECISION AID",
+        "slides": [
+            "In this block, you will again be assisted by the automated decision aid.\n\n"
+            f"{_RUNS_TEXT}\n\n{_AID_RUNS_TEXT}",
         ],
     },
 }
@@ -364,12 +400,19 @@ def block_type(block_cfg) -> str:
     return block_cfg.get("BLOCK_TYPE") or block_cfg["name"]
 
 
-def is_run_block(block_cfg) -> bool:
-    return block_type(block_cfg) == "RUN"
+def is_aided_block(block_cfg) -> bool:
+    return block_type(block_cfg) == "AIDED"
 
 
-def is_manual_block(block_cfg) -> bool:
-    return block_type(block_cfg) == "MANUAL"
+def has_runs(block_cfg) -> bool:
+    return bool(block_cfg.get("N_RUNS"))
+
+
+def run_config(block_cfg, run_idx):
+    """The block's configuration for one of its runs: run number and border colour."""
+    difficulty = run_difficulty(block_cfg["START_DIFFICULTY"], run_idx)
+    colour_name, colour = block_cfg["COLOUR_MAPPING"][difficulty]
+    return dict(block_cfg, RUN_IDX=run_idx, BORDER_COLOUR_NAME=colour_name, BORDER_COLOUR=colour)
 
 
 def trial_deadline_ms_for_block(block_cfg):
@@ -384,17 +427,17 @@ def trial_deadline_s_for_block(block_cfg):
 
 
 def output_block_metadata(block_cfg):
+    """Block-level design fields, written to every output file."""
     cfg = block_cfg or {}
     return {
         "pilot": int(bool(cfg.get("PILOT"))),
         "block_type": block_type(cfg) if cfg else None,
+        "condition": cfg.get("CONDITION"),
         "counterbalance_row": cfg.get("COUNTERBALANCE_ROW"),
-        "run_order_idx": cfg.get("RUN_ORDER_IDX"),
+        "condition_order_idx": cfg.get("CONDITION_ORDER_IDX"),
+        "block_order": cfg.get("BLOCK_ORDER"),
         "colour_mapping_idx": cfg.get("COLOUR_MAPPING_IDX"),
-        "run_sequence": cfg.get("RUN_SEQUENCE"),
-        "run_idx": cfg.get("RUN_IDX"),
-        "run_type": cfg.get("RUN_TYPE"),
-        "border_colour": cfg.get("BORDER_COLOUR_NAME"),
+        "start_difficulty": cfg.get("START_DIFFICULTY"),
         "aid_acc_hard_setting": cfg.get("AID_ACC_HARD"),
         "aid_acc_easy_setting": cfg.get("AID_ACC_EASY"),
         "trial_deadline_s": trial_deadline_s_for_block(cfg) if cfg else None,
@@ -407,52 +450,29 @@ def apply_pilot_settings(block_cfg):
     if block_type(cfg) == "CALIBRATION":
         cfg["N_WARMUP"] = PILOT_SETTINGS["CALIBRATION_WARMUP_TRIALS"]
         cfg["N_TRIALS"] = cfg["N_WARMUP"] + PILOT_SETTINGS["CALIBRATION_FIT_TRIALS"]
-    elif block_type(cfg) == "MANUAL":
-        cfg["N_TRIALS"] = PILOT_SETTINGS["MANUAL_N_TRIALS"]
-    elif block_type(cfg) == "RUN":
-        cfg["N_TRIALS"] = PILOT_SETTINGS["RUN_N_TRIALS"]
+    else:
+        cfg["RUN_N_TRIALS"] = PILOT_SETTINGS["RUN_N_TRIALS"]
+        cfg["N_TRIALS"] = cfg["N_RUNS"] * cfg["RUN_N_TRIALS"]
     return cfg
 
 
-def build_blocks_for_participant(participant_id: int, blocks_template=None, pilot=False):
+def build_blocks_for_participant(participant_id: int, pilot=False):
     """
-    Full session for one participant: CALIBRATION, MANUAL_PRE, RUN01..RUN12,
-    MANUAL_POST, with the participant's run-type order and colour mapping.
+    Full session for one participant: CALIBRATION, then the four conditions in
+    the participant's order, each with its starting difficulty and colours.
     """
-    templates = {b["name"]: copy_block_config(b) for b in (blocks_template or BLOCKS)}
-    missing = {"CALIBRATION", "MANUAL_PRE", "RUN", "MANUAL_POST"} - set(templates)
-    if missing:
-        raise ValueError(f"Missing block templates: {sorted(missing)}")
-
+    templates = {b["name"]: copy_block_config(b) for b in BLOCKS}
     alloc = counterbalance_allocation_for_participant(participant_id)
-    sequence = run_type_sequence(alloc["base_order"])
     common = {
         "COUNTERBALANCE_ROW": alloc["counterbalance_row"],
-        "RUN_ORDER_IDX": alloc["run_order_idx"] + 1,
-        "COLOUR_MAPPING_IDX": alloc["colour_mapping_idx"] + 1,
-        "RUN_SEQUENCE": run_sequence_label(sequence),
+        "CONDITION_ORDER_IDX": alloc["condition_order_idx"],
+        "BLOCK_ORDER": alloc["block_order_str"],
+        "COLOUR_MAPPING_IDX": alloc["colour_mapping_idx"],
     }
-
-    blocks = [dict(templates["CALIBRATION"], **common), dict(templates["MANUAL_PRE"], **common)]
-    occurrences = {t: 0 for t in RUN_TYPE_ORDER}
-    for run_idx, run_type in enumerate(sequence, start=1):
-        colour_name, colour = alloc["colour_mapping"][run_type]
-        acc_hard, acc_easy = RUN_TYPES[run_type]
-        blocks.append(dict(
-            templates["RUN"], **common,
-            name=f"RUN{run_idx:02d}",
-            RUN_IDX=run_idx,
-            RUN_TYPE=run_type,
-            RUN_OCCURRENCE=occurrences[run_type],
-            BORDER_COLOUR_NAME=colour_name,
-            BORDER_COLOUR=colour,
-            AID_ACC_HARD=acc_hard,
-            AID_ACC_EASY=acc_easy,
-        ))
-        occurrences[run_type] += 1
-    blocks.append(dict(templates["MANUAL_POST"], **common))
-
-    blocks = [copy_block_config(b) for b in blocks]
+    blocks = [dict(templates["CALIBRATION"], **common)]
+    for name, start_difficulty in zip(alloc["block_order"], alloc["start_difficulties"]):
+        blocks.append(dict(templates[name], **common, START_DIFFICULTY=start_difficulty,
+                           COLOUR_MAPPING=alloc["colour_mapping"]))
     for session_idx, block in enumerate(blocks, start=1):
         block["SESSION_IDX"] = session_idx
     if pilot:
@@ -608,6 +628,15 @@ COLOR_TOKENS_AID = RAW_COLOR_TOKENS if TEXT_COLORING_AID_ON else {}
 
 ENABLE_POSTBLOCK_SLIDERS = True
 
+# Question, label and questionnaire wording is identical in all four Semester 1
+# 2027 tasks (confidence, complementarity, ATC and virus eye tracking). Own
+# accuracy is asked after manual blocks only (decided 2026-12-15).
+ACCURACY_SLIDER_ANCHORS = [
+    (0, "All incorrect"),
+    (50, "Half correct and half incorrect\n(guessing at random)"),
+    (100, "All correct"),
+]
+
 SLIDER_ITEMS_MANUAL = [
     {
         "key": "perc_self_correct",
@@ -615,14 +644,22 @@ SLIDER_ITEMS_MANUAL = [
     },
 ]
 
-SLIDER_ITEMS_RUN = [
-    {
-        "key": "perc_self_correct",
-        "question": "For your responses, what percentage do you think were correct in the preceding run of trials?",
-    },
+# The last two items show whether the participant noticed where the aid errs.
+# `border_colour` names the runs an item asks about (blank for the whole block).
+SLIDER_ITEMS_AIDED = [
     {
         "key": "perc_auto_correct",
-        "question": "For the automation's recommendations, what percentage do you think were correct in the preceding run of trials?",
+        "question": "For the automation's recommendations, what percentage do you think were correct in the preceding block of trials?",
+    },
+    {
+        "key": "perc_auto_correct_blue",
+        "question": "For the automation's recommendations, what percentage do you think were correct in the blue runs of the preceding block of trials?",
+        "border_colour": "skyblue",
+    },
+    {
+        "key": "perc_auto_correct_orange",
+        "question": "For the automation's recommendations, what percentage do you think were correct in the orange runs of the preceding block of trials?",
+        "border_colour": "vermillion",
     },
 ]
 
@@ -665,6 +702,40 @@ QUESTION_ITEMS = [
         "right_anchor": "Strongly agree",
     },
 ]
+TRUST_INTRO_TITLE = "AUTOMATED DECISION AID"
+TRUST_INTRO_BODY = (
+    "The following questionnaire relates to your trust in the Automated Decision Aid. "
+    "For each item, the scale ranges from strongly disagree to strongly agree. "
+    "Please indicate how much you agree or disagree with the following statements "
+    "by dragging the slider."
+)
+
+# ---------------- Propensity to trust (once, before the task) ------------
+# Merritt et al. (2013), six items, 1-5 agreement, fixed order. Higher scored
+# values mean a higher propensity to trust machines; reverse-scored items are
+# recoded in response_scored. Keep identical in pygame_aid_confidence.
+PROPENSITY_ITEMS = [
+    {"key": "ptt_usually_trust", "reverse": False,
+     "question": "I usually trust machines until there is a reason not to."},
+    {"key": "ptt_distrust", "reverse": True,
+     "question": "For the most part, I distrust machines."},
+    {"key": "ptt_rely", "reverse": False,
+     "question": "In general, I would rely on a machine to assist me."},
+    {"key": "ptt_tendency", "reverse": False,
+     "question": "My tendency to trust machines is high."},
+    {"key": "ptt_easy", "reverse": False,
+     "question": "It is easy for me to trust machines to do their job."},
+    {"key": "ptt_little_knowledge", "reverse": False,
+     "question": "I am likely to trust a machine even when I have little knowledge about it."},
+]
+PROPENSITY_INTRO_TITLE = "ABOUT YOU"
+PROPENSITY_INTRO_BODY = (
+    "Before you begin, please tell us how you feel about machines in general. "
+    "For each item, the scale ranges from strongly disagree to strongly agree. "
+    "Please indicate how much you agree or disagree with the following statements "
+    "by dragging the slider."
+)
+PROPENSITY_FILE_SUFFIX = "_PROPENSITY.csv"
 
 def run_likert_question(
     screen,
@@ -882,87 +953,14 @@ def run_likert_question(
 
         flip_display()
         
-def run_questionnaire_intro_screen(screen, clock, font_title, font_body, min_show_ms=250):
-    """
-    Vertically centered intro screen before post-block questionnaire.
-    """
-    title = "AUTOMATED DECISION AID"
-    body = (
-        "The following questionnaire relates to your trust in the Automated Decision Aid "
-        "during the run you just completed. "
-        "For each item, the scale ranges from strongly disagree to strongly agree. "
-        "Please indicate how much you agree or disagree with the following statements "
-        "by choosing the appropriate response on the scale."
-    )
-    prompt = "Press any key to continue"
-
-    screen.fill(BG_INSTRUCTIONS)
-
-    # --- Layout calculations ---
-    content_width = WIDTH - S(240)
-    content_x = S(120)
-
-    line_spacing = S(10)
-    blank_spacing = S(24)
-
-    # Measure wrapped body height
-    body_items = layout_rich_text_blocks(body, font_body, max_width=content_width)
-    body_height = measure_rich_block_height(
-        body_items,
-        font_body,
-        line_spacing=line_spacing,
-        blank_spacing=blank_spacing,
-    )
-
-    title_height = font_title.get_height()
-    prompt_height = font_body.get_height()
-
-    block_gap = S(30)  # space between title/body/prompt
-
-    total_height = (
-        title_height
-        + block_gap
-        + body_height
-        + block_gap
-        + prompt_height
-    )
-
-    start_y = HEIGHT // 2 - total_height // 2
-
-    # --- Draw Title ---
-    title_img = font_title.render(title, True, WHITE)
-    screen.blit(title_img, (WIDTH // 2 - title_img.get_width() // 2, start_y))
-
-    # --- Draw Body ---
-    body_y = start_y + title_height + block_gap
-
-    draw_rich_text_centered(
-        surface=screen,
-        text=body,
-        font=font_body,
-        base_color=WHITE,
-        rect=(content_x, body_y, content_width, body_height),
-        line_spacing=line_spacing,
-        blank_spacing=blank_spacing,
-        vert_center=False,
-    )
-
-    # --- Draw Prompt ---
-    prompt_y = body_y + body_height + block_gap
-
-    draw_text(
-        screen,
-        font_body,
-        prompt,
-        WHITE,
-        (WIDTH // 2, prompt_y + prompt_height // 2)
-    )
-
+def run_questionnaire_intro_screen(screen, clock, font_title, font_body, min_show_ms=250,
+                                   title=TRUST_INTRO_TITLE, body=TRUST_INTRO_BODY):
+    """Title, body and "press any key" before a set of Likert items."""
+    draw_questionnaire_intro_screen_state(screen, font_title, font_body, title=title, body=body)
     flip_display()
-
     wait_for_keypress(clock, min_show_ms=min_show_ms)
-    
-    
+
+
 def run_postblock_questionnaire(
     screen,
     clock,
@@ -1012,6 +1010,53 @@ def run_postblock_questionnaire(
 
     return responses
 
+
+def propensity_file_path(output_dir, participant_id, run_timestamp):
+    return os.path.join(output_dir, f"results_p{int(participant_id):03d}_{run_timestamp}{PROPENSITY_FILE_SUFFIX}")
+
+
+def find_propensity_files(participant_id, output_dir="output", pilot=False):
+    """This participant's saved propensity files with the same pilot status, oldest first."""
+    if not os.path.isdir(output_dir):
+        return []
+    prefix = f"results_p{int(participant_id):03d}_"
+    return sorted(
+        os.path.join(output_dir, f) for f in os.listdir(output_dir)
+        if f.startswith(prefix) and f.endswith(PROPENSITY_FILE_SUFFIX) and ((PILOT_SUFFIX in f) == bool(pilot))
+    )
+
+
+def run_propensity_questionnaire(screen, clock, fonts, participant_id, run_timestamp, pilot=False,
+                                 output_dir="output"):
+    """
+    Propensity-to-trust items (PROPENSITY_ITEMS, fixed order) after an intro
+    screen. Saved only once all six are answered; Option/Alt+Q quits.
+    """
+    run_questionnaire_intro_screen(screen, clock, fonts["title"], fonts["body"],
+                                   title=PROPENSITY_INTRO_TITLE, body=PROPENSITY_INTRO_BODY)
+    rows = []
+    for idx, item in enumerate(PROPENSITY_ITEMS, start=1):
+        resp = run_likert_question(screen, clock, fonts["body"], item)
+        if isinstance(resp, dict) and resp.get("quit"):
+            quit_clean()
+        value = int(resp)
+        rows.append({
+            "participant_id": participant_id,
+            "run_timestamp": run_timestamp,
+            "pilot": int(bool(pilot)),
+            "item_idx": idx,
+            "item_key": item["key"],
+            "question": item["question"],
+            "response": value,
+            "reverse_scored": int(item["reverse"]),
+            "response_scored": QUESTION_SCALE_MIN + QUESTION_SCALE_MAX - value if item["reverse"] else value,
+        })
+    os.makedirs(output_dir, exist_ok=True)
+    path = propensity_file_path(output_dir, participant_id, run_timestamp)
+    write_csv_rows(path, rows)
+    print(f"[PROPENSITY] Saved to: {path}")
+    return rows
+
 # -----------------------------
 # Helpers
 # -----------------------------
@@ -1021,7 +1066,7 @@ def quit_clean():
 
 
 # -----------------------------
-# Run border (marks the run type; label-only cue)
+# Run border (blue or orange: marks the run's difficulty)
 # -----------------------------
 ACTIVE_BORDER_COLOUR = None
 
@@ -1301,7 +1346,7 @@ def is_hard_quit_event(event) -> bool:
   
 def key_mapping_for_participant(participant_id: int):
     """
-    Flip key mapping within the 36-participant counterbalancing cycle:
+    Flip key mapping within the 48-participant counterbalancing cycle:
       - standard  (D->BLACK, J->WHITE)
       - flipped   (J->BLACK, D->WHITE)
     """
@@ -1423,11 +1468,7 @@ def run_slider_question_screen(
     t0 = pygame.time.get_ticks()
 
     if anchors is None:
-        anchors = [
-            (0, "All incorrect"),
-            (50, "Half correct and half incorrect\n(guessing at random)"),
-            (100, "All correct"),
-        ]
+        anchors = ACCURACY_SLIDER_ANCHORS
 
     value = _clamp_int(int(initial_value), 0, 100)
     dragging = False
@@ -1574,11 +1615,15 @@ def run_slider_question_screen(
 
 def slider_items_for_block(block_name, block_cfg=None):
     btype = block_type(block_cfg) if block_cfg else infer_block_type(block_name)
-    if btype in ("CALIBRATION", "MANUAL"):
-        return SLIDER_ITEMS_MANUAL
-    if btype == "RUN":
-        return SLIDER_ITEMS_RUN
-    return []
+    return SLIDER_ITEMS_AIDED if btype == "AIDED" else SLIDER_ITEMS_MANUAL
+
+
+def slider_item_run_fields(item, block_cfg):
+    """Border colour and difficulty of the runs an item asks about (blank for the whole block)."""
+    colour_name = item.get("border_colour")
+    mapping = (block_cfg or {}).get("COLOUR_MAPPING") or {}
+    difficulty = next((d for d, (name, _) in mapping.items() if name == colour_name), None)
+    return {"border_colour": colour_name, "difficulty": difficulty}
 
 
 def run_postblock_slider_questions(
@@ -1606,19 +1651,6 @@ def run_postblock_slider_questions(
 
     rows = []
     for i, it in enumerate(items, start=1):
-        if it["key"] == "perc_self_correct":
-            anchors = [
-                (0, "All incorrect"),
-                (50, "Half correct and half incorrect\n(guessing at random)"),
-                (100, "All correct"),
-            ]
-        else:
-            anchors = [
-                (0, "All incorrect"),
-                (50, "Half correct and half incorrect\n(guessing at random)"),
-                (100, "All correct"),
-            ]
-
         resp = run_slider_question_screen(
             screen=screen,
             clock=clock,
@@ -1627,7 +1659,7 @@ def run_postblock_slider_questions(
             question=it["question"],
             initial_value=50,
             min_show_ms=250,
-            anchors=anchors,
+            anchors=ACCURACY_SLIDER_ANCHORS,
         )
 
         if isinstance(resp, dict) and resp.get("quit"):
@@ -1642,6 +1674,7 @@ def run_postblock_slider_questions(
             "question_idx": i,
             "question_key": it["key"],
             "question": it["question"],
+            **slider_item_run_fields(it, block_cfg),
             "response_percent": int(resp),
         })
 
@@ -2186,6 +2219,20 @@ def draw_begin_block_screen_state(screen, font_body, block_cfg):
     )
 
 
+def draw_run_start_screen_state(screen, font_body, run_cfg):
+    """Run counter shown before each run of a condition; flip_display() adds the run's border."""
+    screen.fill(BG_INSTRUCTIONS)
+    draw_center_lines(
+        screen,
+        [f"RUN {run_cfg['RUN_IDX']} OF {run_cfg['N_RUNS']}", "Press any key to continue"],
+        font_body,
+        WHITE,
+        rect=(0, 0, WIDTH, HEIGHT),
+        line_spacing=S(14),
+        vert_center=True,
+    )
+
+
 def dish_center():
     """Centre of the sample dish; the fixation cross is drawn here too."""
     return (WIDTH // 2, HEIGHT // 2 + S(DISH_CENTER_DY_BASE))
@@ -2250,15 +2297,8 @@ def draw_block_complete_screen_state(screen, font_body, block_name, block_cfg=No
     )
 
 
-def draw_questionnaire_intro_screen_state(screen, font_title, font_body):
-    title = "AUTOMATED DECISION AID"
-    body = (
-        "The following questionnaire relates to your trust in the Automated Decision Aid "
-        "during the run you just completed. "
-        "For each item, the scale ranges from strongly disagree to strongly agree. "
-        "Please indicate how much you agree or disagree with the following statements "
-        "by choosing the appropriate response on the scale."
-    )
+def draw_questionnaire_intro_screen_state(screen, font_title, font_body,
+                                          title=TRUST_INTRO_TITLE, body=TRUST_INTRO_BODY):
     prompt = "Press any key to continue"
 
     screen.fill(BG_INSTRUCTIONS)
@@ -2423,11 +2463,7 @@ def draw_slider_question_screen_state(
     button_enabled=False,
 ):
     if anchors is None:
-        anchors = [
-            (0, "All incorrect"),
-            (50, "Half correct and half incorrect\n(guessing at random)"),
-            (100, "All correct"),
-        ]
+        anchors = ACCURACY_SLIDER_ANCHORS
 
     value = _clamp_int(int(initial_value), 0, 100)
 
@@ -2631,36 +2667,26 @@ def run_instructions(screen, font_title, font_body, font_body_bold, clock,
   
   
 def infer_block_type(block_name: str) -> str:
-    if block_name.startswith("RUN"):
-        return "RUN"
-    if block_name.startswith("MANUAL"):
-        return "MANUAL"
-    return block_name
+    return "AIDED" if block_name in AIDED_BLOCK_NAMES else block_name
 
 
 def get_block_instruction_payload(block_name: str, block_cfg=None) -> dict:
     """
-    Returns {"title": str, "slides": list[str]}. Block-specific entries
-    (e.g. MANUAL_POST) take precedence over the block-type entry.
+    Returns {"title": str, "slides": list[str]}. Aided blocks after the first
+    (SHOW_FULL_INTRO False) get the one-slide AIDED_AGAIN reminder.
     """
-    key = block_name if block_name in BLOCK_INSTRUCTIONS else (
-        block_type(block_cfg) if block_cfg else infer_block_type(block_name)
-    )
-    if key in BLOCK_INSTRUCTIONS:
-        payload = BLOCK_INSTRUCTIONS[key]
-        return {"title": payload["title"], "slides": list(payload["slides"])}
-    return {"title": f"{block_name} BLOCK", "slides": ["Instructions"]}
-  
-  
+    key = block_type(block_cfg) if block_cfg else infer_block_type(block_name)
+    if key == "AIDED" and block_cfg and not block_cfg.get("SHOW_FULL_INTRO", True):
+        key = "AIDED_AGAIN"
+    payload = BLOCK_INSTRUCTIONS[key]
+    return {"title": payload["title"], "slides": list(payload["slides"])}
+
+
 def block_title(block_name: str, block_cfg=None) -> str:
+    """Neutral title for the begin and block-complete screens."""
     btype = block_type(block_cfg) if block_cfg else infer_block_type(block_name)
-    if btype == "RUN":
-        run_idx = (block_cfg or {}).get("RUN_IDX")
-        if run_idx is None and block_name[3:].isdigit():
-            run_idx = int(block_name[3:])
-        return f"RUN {run_idx} OF {N_RUNS}" if run_idx else "RUN"
-    return get_block_instruction_payload(block_name, block_cfg=block_cfg)["title"]
-  
+    return "AIDED BLOCK" if btype == "AIDED" else "MANUAL BLOCK"
+
 
 def run_block_instructions(
     screen,
@@ -2964,7 +2990,7 @@ def draw_aid_recommendation_top_center(
 
 def parse_cli_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Virus detection task: QUEST+ calibration, manual checks and 12 aided runs.",
+        description="Virus detection task: QUEST+ calibration, then one manual and three aided conditions.",
     )
     parser.add_argument(
         "--block",
@@ -2977,13 +3003,20 @@ def parse_cli_args(argv=None):
         "--start-block",
         type=str,
         default=None,
-        help="Resume the participant's session from this block (inclusive), e.g. RUN05 after a crash.",
+        help="Resume the participant's session from this block (inclusive) after a crash, e.g. SHARED. "
+             "The block restarts from its first run.",
     )
     parser.add_argument(
         "--pilot",
         action="store_true",
-        help="Short end-to-end session (60 calibration, 20-trial manual blocks, 10-trial runs); "
+        help="Short end-to-end session (60 calibration trials, runs of 10 trials); "
              f"output files are suffixed {PILOT_SUFFIX}.",
+    )
+    parser.add_argument(
+        "--propensity",
+        action="store_true",
+        help="Ask the propensity-to-trust items only (before the instruction slides), save them and exit. "
+             "No trials run, so display timing is not verified.",
     )
     parser.add_argument(
         "--allow-no-vsync",
@@ -3002,6 +3035,8 @@ def parse_cli_args(argv=None):
             setattr(args, attr, value)
     if args.block is not None and args.start_block is not None:
         parser.error("use either --block or --start-block, not both")
+    if args.propensity and (args.block is not None or args.start_block is not None):
+        parser.error("--propensity runs no blocks; do not combine it with --block or --start-block")
     return args
   
 
@@ -3109,12 +3144,14 @@ def choose_blocks_to_run(args, participant_id):
         pilot=bool(getattr(args, "pilot", False)),
     )
     alloc = counterbalance_allocation_for_participant(participant_id)
-    colours = ", ".join(f"{t}={alloc['colour_mapping'][t][0]}" for t in RUN_TYPE_ORDER)
+    colours = ", ".join(f"{d}={alloc['colour_mapping'][d][0]}" for d in DIFFICULTY_LEVELS)
+    starts = ", ".join(f"{name} ({start} first)"
+                       for name, start in zip(alloc["block_order"], alloc["start_difficulties"]))
     print(
         "[SESSION]",
         participant_id,
         f"counterbalance row {alloc['counterbalance_row']}/{COUNTERBALANCE_CYCLE_N}:",
-        f"runs {run_sequence_label(run_type_sequence(alloc['base_order']))}; {colours}",
+        f"{starts}; {colours}",
         "(pilot)" if getattr(args, "pilot", False) else "",
     )
     print("[BLOCK ORDER]", [b["name"] for b in blocks_to_run])
@@ -3124,8 +3161,9 @@ def choose_blocks_to_run(args, participant_id):
 def prepare_block_state(block_cfg, calibration=None, rng=random, qp_seed=None):
     """
     Trial plan for one block. Every plan entry has difficulty, stimulus,
-    is_warmup, delta and aid_correct_planned. CALIBRATION deltas after the
-    warm-up are chosen trial by trial by QUEST+ (block_state["next_delta"]).
+    is_warmup, delta and aid_correct_planned, plus run_idx in the conditions.
+    CALIBRATION deltas after the warm-up are chosen trial by trial by QUEST+
+    (block_state["next_delta"]).
     """
     btype = block_type(block_cfg)
     n_trials = int(block_cfg["N_TRIALS"])
@@ -3160,10 +3198,8 @@ def prepare_block_state(block_cfg, calibration=None, rng=random, qp_seed=None):
     if calibration is None:
         raise ValueError(f"Block {block_cfg['name']} needs calibrated hard/easy levels.")
     deltas = {"hard": calibration["delta_hard"], "easy": calibration["delta_easy"]}
-    if btype == "RUN":
-        plan = build_run_schedule(block_cfg["RUN_TYPE"], block_cfg["RUN_OCCURRENCE"], n_trials, rng=rng)
-    else:
-        plan = build_manual_schedule(n_trials, rng=rng)
+    plan = build_condition_schedule(block_cfg["CONDITION"], block_cfg["START_DIFFICULTY"],
+                                    block_cfg["RUN_N_TRIALS"], n_runs=block_cfg["N_RUNS"], rng=rng)
     for item in plan:
         item["is_warmup"] = False
         item["delta"] = deltas[item["difficulty"]]
@@ -3173,13 +3209,12 @@ def prepare_block_state(block_cfg, calibration=None, rng=random, qp_seed=None):
 
 def show_block_intro(screen, clock, fonts, block_cfg, key_black_name, key_white_name):
     """
-    Full task reminder + block slides when block_cfg["SHOW_FULL_INTRO"] (first
-    block of a session, CALIBRATION and the first aided run); manual blocks
-    always get their block slide; later runs go straight to the begin screen.
-    The run border appears from the begin screen onward.
+    Full task reminder when block_cfg["SHOW_FULL_INTRO"] (first block of a
+    launch, CALIBRATION and the first aided block), then the block's slides.
+    CALIBRATION, which has no runs, ends with a begin screen; the conditions
+    go on to the screen of their first run (show_run_start).
     """
-    show_full = block_cfg.get("SHOW_FULL_INTRO", True)
-    if show_full:
+    if block_cfg.get("SHOW_FULL_INTRO", True):
         run_instructions(
             screen,
             fonts["title"],
@@ -3190,31 +3225,27 @@ def show_block_intro(screen, clock, fonts, block_cfg, key_black_name, key_white_
             key_white_name,
             min_show_ms=250,
         )
-    if show_full or not is_run_block(block_cfg):
-        run_block_instructions(
-            screen=screen,
-            font_title=fonts["title"],
-            font_body=fonts["body"],
-            clock=clock,
-            block_name=block_cfg["name"],
-            block_cfg=block_cfg,
-            min_show_ms=250,
-        )
-
-    set_active_border(block_cfg.get("BORDER_COLOUR") if is_run_block(block_cfg) else None)
-    screen.fill(BG_INSTRUCTIONS)
-    draw_center_lines(
-        screen,
-        [block_title(block_cfg["name"], block_cfg=block_cfg), "Press any key to begin"],
-        fonts["body"],
-        WHITE,
-        rect=(0, 0, WIDTH, HEIGHT),
-        line_spacing=S(14),
-        vert_center=True,
+    run_block_instructions(
+        screen=screen,
+        font_title=fonts["title"],
+        font_body=fonts["body"],
+        clock=clock,
+        block_name=block_cfg["name"],
+        block_cfg=block_cfg,
+        min_show_ms=250,
     )
+    if not has_runs(block_cfg):
+        draw_begin_block_screen_state(screen, fonts["body"], block_cfg)
+        flip_display()
+        wait_for_keypress(clock, min_show_ms=250)
+
+
+def show_run_start(screen, clock, fonts, run_cfg):
+    """Switch to the run's border and show the run counter until a key is pressed."""
+    set_active_border(run_cfg["BORDER_COLOUR"])
+    draw_run_start_screen_state(screen, fonts["body"], run_cfg)
     flip_display()
     wait_for_keypress(clock, min_show_ms=250)
-    fixation_cross_screen(screen, clock, FIXATION_DURATION_MS)
 
 
 def pick_trial_vblack_prop(block_state, trial_index):
@@ -3350,6 +3381,8 @@ def build_trial_row(participant_id, run_timestamp, keymap, block_name, block_idx
         "block": block_name,
         "block_idx": block_idx,
         **output_block_metadata(block_cfg),
+        "run_idx": block_cfg.get("RUN_IDX"),
+        "border_colour": block_cfg.get("BORDER_COLOUR_NAME"),
         "trial": trial_number,
         "global_trial": global_trial_index,
         "difficulty": plan_item["difficulty"],
@@ -3441,7 +3474,7 @@ def present_trial(screen, clock, dot_layer, center, fonts, keymap, block_cfg, bl
         "key_names": {"black": keymap["key_black_name"], "white": keymap["key_white_name"]},
         "trials_left": trials_left,
         "n_trials": block_cfg["N_TRIALS"],
-        "border_colour": block_cfg.get("BORDER_COLOUR") if is_run_block(block_cfg) else None,
+        "border_colour": block_cfg.get("BORDER_COLOUR"),
     }
     aid_render_payload = {
         "label": aid_label,
@@ -3637,7 +3670,7 @@ def summarise_manual_check(block_results):
 
 
 def write_manual_check_summary(output_dir, participant_id, run_timestamp, block_cfg, block_results, calibration):
-    """Accuracy by difficulty for a manual check block (_MANUAL_CHECK.csv)."""
+    """Accuracy by difficulty in the MANUAL condition, against the calibration targets."""
     rows = [
         {
             "participant_id": participant_id,
@@ -3654,7 +3687,7 @@ def write_manual_check_summary(output_dir, participant_id, run_timestamp, block_
     os.makedirs(output_dir, exist_ok=True)
     path = os.path.join(
         output_dir,
-        f"results_p{participant_id:03d}_{run_timestamp}_b{block_cfg['block_idx']:02d}_{block_cfg['name']}_MANUAL_CHECK.csv",
+        f"results_p{participant_id:03d}_{run_timestamp}_b{block_cfg['block_idx']:02d}_MANUAL_CHECK.csv",
     )
     write_csv_rows(path, rows)
     text = ", ".join(
@@ -3666,28 +3699,14 @@ def write_manual_check_summary(output_dir, participant_id, run_timestamp, block_
 
 
 def show_block_complete_screen(screen, clock, font_body, block_name, block_cfg=None):
-    end_lines = [
-        f"{block_title(block_name, block_cfg=block_cfg)} COMPLETE",
-        "Press any key to continue",
-    ]
-
-    screen.fill(BG_INSTRUCTIONS)
-    draw_center_lines(
-        screen,
-        end_lines,
-        font_body,
-        WHITE,
-        rect=(0, 0, WIDTH, HEIGHT),
-        line_spacing=S(14),
-        vert_center=True,
-    )
+    draw_block_complete_screen_state(screen, font_body, block_name, block_cfg=block_cfg)
     flip_display()
     wait_for_keypress(clock, min_show_ms=250)
 
 
 def run_post_block_measures(screen, clock, fonts, participant_id, run_timestamp, block_cfg, output_dir,
                             all_postblock_slider_rows, all_questionnaire_rows):
-    """Sliders after every block; the trust questionnaire after every aided run."""
+    """Sliders after every block; the trust questionnaire after every aided block."""
     block_name = block_cfg["name"]
     block_idx = block_cfg["block_idx"]
 
@@ -3709,7 +3728,7 @@ def run_post_block_measures(screen, clock, fonts, participant_id, run_timestamp,
         if slider_rows:
             all_postblock_slider_rows.extend(slider_rows)
 
-    if is_run_block(block_cfg) and POSTRUN_LIKERT_ON and ENABLE_POSTBLOCK_QUESTIONS:
+    if is_aided_block(block_cfg) and POSTBLOCK_TRUST_ON and ENABLE_POSTBLOCK_QUESTIONS:
         run_questionnaire_intro_screen(
             screen=screen,
             clock=clock,
@@ -3763,7 +3782,7 @@ def save_combined_outputs(output_dir, participant_id, run_timestamp, all_results
 
 
 def compute_performance_score(all_results):
-    scored_trials = [row for row in all_results if row.get("block_type") in ("MANUAL", "RUN")]
+    scored_trials = [row for row in all_results if row.get("block_type") in ("MANUAL", "AIDED")]
     if not scored_trials:
         return 0.0
 
@@ -3779,6 +3798,9 @@ def main():
     pygame.init()
     pygame.key.set_repeat()  # Trial holds/repeats are also checked in the native stream.
     try:
+        if args.propensity:
+            run_propensity_only(args)    # no trials: no native keyboard, no display check
+            return
         with PsychtoolboxKeyboard() as timing:
             run_experiment(args, timing)
     except TimingError as exc:
@@ -3789,6 +3811,31 @@ def main():
         raise SystemExit(1) from exc
     finally:
         pygame.quit()
+
+
+def create_plain_display_surface():
+    """Ordinary window for screens that record no response times (as instructions.py)."""
+    if FULLSCREEN:
+        return pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    return pygame.display.set_mode((BASE_W, BASE_H))
+
+
+def launch_timestamp(pilot=False):
+    return run_ts + (PILOT_SUFFIX if pilot else "")
+
+
+def run_propensity_only(args):
+    """--propensity: participant number, the propensity items, then exit (no trials)."""
+    pygame.display.set_caption("Virus Detection Task")
+    screen = create_plain_display_surface()
+    initialize_ui_metrics(screen)
+    fonts = load_ui_fonts()
+    clock = pygame.time.Clock()
+    res = run_participant_number_screen(screen, clock, fonts["body"])
+    if res.get("quit", False):
+        quit_clean()
+    pilot = bool(getattr(args, "pilot", False))
+    run_propensity_questionnaire(screen, clock, fonts, res["participant"], launch_timestamp(pilot), pilot=pilot)
 
 
 def run_experiment(args, timing):
@@ -3813,10 +3860,10 @@ def run_experiment(args, timing):
 
     participant_id = res["participant"]
     pilot = bool(getattr(args, "pilot", False))
-    run_timestamp = run_ts + (PILOT_SUFFIX if pilot else "")
+    run_timestamp = launch_timestamp(pilot)
     output_dir = "output"
 
-    # ---- key counterbalancing (within the 36-participant design cycle) ----
+    # ---- key counterbalancing (within the 48-participant design cycle) ----
     km = key_mapping_for_participant(participant_id)
     KEY_BLACK_NAME = km["key_black_name"]
     KEY_WHITE_NAME = km["key_white_name"]
@@ -3827,6 +3874,13 @@ def run_experiment(args, timing):
 
     blocks_to_run = choose_blocks_to_run(args, participant_id)
     write_display_check(output_dir, participant_id, run_timestamp, display_info)
+
+    # Normally answered before the instruction slides (--propensity); asked here
+    # if a session starts from its first block without saved answers.
+    if (getattr(args, "block", None) is None and blocks_to_run[0]["SESSION_IDX"] == 1
+            and not find_propensity_files(participant_id, output_dir=output_dir, pilot=pilot)):
+        run_propensity_questionnaire(screen, clock, fonts, participant_id, run_timestamp, pilot=pilot,
+                                     output_dir=output_dir)
 
     # Sessions that skip CALIBRATION (restarts, single blocks) reuse the latest saved calibration.
     calibration = None
@@ -3840,7 +3894,7 @@ def run_experiment(args, timing):
     # global_trial = position in the participant's designed session, so a
     # resumed launch (--start-block / --block) continues the numbering.
     global_trial_index = session_trial_offset(participant_id, blocks_to_run[0]["name"], pilot=pilot)
-    first_run_shown = False
+    first_aided_shown = False
 
     for position, blk in enumerate(blocks_to_run):
         block_cfg = copy_block_config(blk)
@@ -3848,17 +3902,31 @@ def run_experiment(args, timing):
         block_cfg["participant_id"] = participant_id
         btype = block_type(block_cfg)
         block_cfg["SHOW_FULL_INTRO"] = (
-            position == 0 or btype == "CALIBRATION" or (btype == "RUN" and not first_run_shown)
+            position == 0 or btype == "CALIBRATION" or (btype == "AIDED" and not first_aided_shown)
         )
-        if btype == "RUN":
-            first_run_shown = True
+        if btype == "AIDED":
+            first_aided_shown = True
+
+        os.makedirs(output_dir, exist_ok=True)
+        block_csv_path = os.path.join(
+            output_dir,
+            f"results_p{participant_id:03d}_{run_timestamp}_b{block_cfg['block_idx']:02d}_{block_cfg['name']}.csv"
+        )
 
         # Build the trial plan (and QUEST+ grid) before the intro, so no set-up
         # work falls between the fixation cross and the first stimulus.
         block_state = prepare_block_state(block_cfg, calibration=calibration)
         show_block_intro(screen, clock, fonts, block_cfg, KEY_BLACK_NAME, KEY_WHITE_NAME)
         block_results = []
+        trial_cfg = block_cfg
         for t in range(block_cfg["N_TRIALS"]):
+            if has_runs(block_cfg) and t % block_cfg["RUN_N_TRIALS"] == 0:
+                # New run. The block file is refreshed first, so a crash loses at most one run.
+                write_csv_rows(block_csv_path, block_results)
+                trial_cfg = run_config(block_cfg, t // block_cfg["RUN_N_TRIALS"] + 1)
+                show_run_start(screen, clock, fonts, trial_cfg)
+            fixation_cross_screen(screen, clock, FIXATION_DURATION_MS)
+
             trial_number = t + 1
             trials_left = block_cfg["N_TRIALS"] - t
             global_trial_index += 1
@@ -3869,7 +3937,7 @@ def run_experiment(args, timing):
                 center,
                 fonts,
                 km,
-                block_cfg,
+                trial_cfg,
                 block_state,
                 trials_left,
                 trial_number,
@@ -3880,23 +3948,19 @@ def run_experiment(args, timing):
             block_results.append(row)
             all_results.append(row)
 
-            if t != block_cfg["N_TRIALS"] - 1:
-                if not block_cfg["TRIAL_FEEDBACK_ON"]:
-                    press_any_key_screen(
-                        screen=screen,
-                        clock=clock,
-                        font=fonts["body"],
-                        msg="Press any key to continue",
-                        bg_color=BG_INSTRUCTIONS,
-                        text_color=WHITE,
-                    )
-                fixation_cross_screen(screen, clock, FIXATION_DURATION_MS)
+            if t != block_cfg["N_TRIALS"] - 1 and not block_cfg["TRIAL_FEEDBACK_ON"]:
+                press_any_key_screen(
+                    screen=screen,
+                    clock=clock,
+                    font=fonts["body"],
+                    msg="Press any key to continue",
+                    bg_color=BG_INSTRUCTIONS,
+                    text_color=WHITE,
+                )
 
-        os.makedirs(output_dir, exist_ok=True)
-        block_csv_path = os.path.join(
-            output_dir,
-            f"results_p{participant_id:03d}_{run_timestamp}_b{block_cfg['block_idx']:02d}_{block_cfg['name']}.csv"
-        )
+        # The last run's border would be misleading on the end-of-block screens,
+        # which ask about blue and orange runs.
+        set_active_border(None)
         write_csv_rows(block_csv_path, block_results)
         print(f"[{block_cfg['name']}] Results saved to: {block_csv_path}")
 
@@ -3917,7 +3981,6 @@ def run_experiment(args, timing):
             all_postblock_slider_rows,
             all_questionnaire_rows,
         )
-        set_active_border(None)
         # Refresh the launch-level exports after every block so a crash keeps
         # complete files for all finished blocks (collate_data.R reads these).
         save_combined_outputs(

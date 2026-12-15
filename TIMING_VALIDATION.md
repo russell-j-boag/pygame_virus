@@ -79,12 +79,14 @@ In R:
 
 ```r
 source("0-helpers.R")
+run_propensity(pilot = TRUE)      # six questions
 run_task(pilot = TRUE)
 ```
 
-Enter participant **999**. The pilot has 60 calibration trials, 20-trial manual blocks and
-twelve 10-trial runs. The terminal prints the `[DISPLAY]` check (it must say
-`vsync_verified`) and the session plan. Then work through this checklist and tick each item:
+Enter participant **999** both times. The pilot has 60 calibration trials and then 8 runs of 10
+trials in each of the four conditions (380 trials). For participant 999 the conditions come in the
+order `INDEPENDENT`, `MANUAL`, `SHARED`, `COMPLEMENTARY`. The terminal prints the `[DISPLAY]`
+check (it must say `vsync_verified`) and the session plan. Then work through this checklist and tick each item:
 
 | # | When | Do this | Expected in the data |
 |---|---|---|---|
@@ -93,8 +95,8 @@ twelve 10-trial runs. The terminal prints the `[DISPLAY]` check (it must say
 | 3 | 2+ trials | press both keys in quick succession | the first key counts |
 | 4 | 3+ trials | respond as fast as you can after onset | `rt_s` below 0.2 s kept in the raw data |
 | 5 | 3+ trials | do not respond (5 s deadline) | `response` = TIMEOUT, `rt_s` NA, feedback "TOO SLOW" |
-| 6 | mid-block in `RUN05` | quit with **Alt+Q** (Esc is ignored during trials) | the partial block is not exported |
-| 7 | after the quit | `run_task(pilot = TRUE, start_block = "RUN05")`, participant 999 | calibration reloaded (`calibration_source` = file); `global_trial` continues |
+| 6 | `SHARED` (the 4th block), during run 3 | quit with **Alt+Q** (Esc is ignored during trials) | the partial block is not in the `_b00_ALL` export; its own file (`_b04_SHARED.csv`) has runs 1 and 2 |
+| 7 | after the quit | `run_task(pilot = TRUE, start_block = "SHARED")`, participant 999 | the block restarts from run 1; calibration reloaded (`calibration_source` = file); `global_trial` continues |
 | 8 | end | finish the session; press Esc on the final screen | complete exports |
 
 Each launch writes `output/results_p999_<ts>_PILOT_DISPLAY_CHECK.csv`.
@@ -128,14 +130,15 @@ Rscript analysis/check_linear_models.R data --report-only
   * `rt_s = response_timestamp_s − stimulus_onset_s` (to 1e-9 s), `0 ≤ rt_s < 5`, and
     `rt_s` NA exactly on timeouts;
   * `display_sync = vsync_verified` on every trial and launch;
-  * one complete session with `global_trial` 1..220 across both launches;
-  * the block sequence, counterbalancing, run colours and exact aid-correct counts.
+  * one complete session with `global_trial` 1..380 across both launches;
+  * the block order, counterbalancing, alternating runs, border colours and exact aid-correct counts;
+  * one complete set of sliders and trust items per block, and of propensity items.
 * Its report must show the deliberate behaviours:
   * timeouts in the blocks where you let trials run out;
   * the RT200 line counting your fast responses (excluded from analysis, kept in the raw data);
   * late flips at or near 0.
 * `prepare_dmc_trials.py` and `check_dmc_input.R` must print **PASS**. The modelled trials are
-  MANUAL_PRE + 12 runs + MANUAL_POST: 160 per pilot participant, 1400 in a full session.
+  the four conditions: 320 per pilot participant, 1,600 in a full session.
 * With `--report-only`, `check_linear_models.R` only shows that the planned models fit. A
   single pilot is too small to estimate effects.
 * **Send:**
@@ -154,9 +157,9 @@ files anyway, but they must not be mixed with participant data.
 & $PY tests/simulate_sessions.py --outdir analysis_outputs/simulation_full
 ```
 
-This runs three simulated participants through the real task code (dummy display, a fake
-60 Hz vblank, and fake keyboard timestamps). The last participant is quit mid-`RUN05` and
-resumed. The simulation:
+This runs four simulated participants (one starting with each condition) through the real task code (dummy display, a fake
+60 Hz vblank, and fake keyboard timestamps). The last participant is quit in
+the second run of their third condition and resumed. The simulation:
 
 * injects every edge case above, plus 8/20/50 ms readout stalls and presses at the deadline
   − 1 µs, exactly at the deadline and after it;
