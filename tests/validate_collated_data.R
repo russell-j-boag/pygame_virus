@@ -386,7 +386,7 @@ if (check(file.exists(sl_path), "data_virus_sliders_all.csv exists")) {
   j <- last_parts %>% left_join(got, by = c("participant_id", "run_timestamp", "block"))
   check(all(!is.na(j$keys) & j$keys == exp_keys[j$block] & j$idx == as.character(j$last_idx)) &&
           nrow(got) == nrow(last_parts),
-        "one slider set per block, after its last part (own accuracy; plus the aid's accuracy after aided blocks)")
+        "one slider set per block, after its last part (own accuracy after manual blocks, the aid's accuracy after aided blocks)")
   r <- num(sl$response_percent)
   check(all(!is.na(r) & r >= 0 & r <= 100 & r == round(r)), "slider responses are whole percentages 0-100")
 }

@@ -53,8 +53,8 @@ of effort, and every trial records how bright its sample actually was.
 - The original 10 s response deadline and block instructions (without the
   transparency study's slide, so they match the ATC task); the aid shows
   its label only, at sample onset.
-- Post-block sliders after every block (own accuracy; also the aid's accuracy
-  after aided blocks) and the trust questionnaire after each aided block; for a
+- One post-block accuracy slider after every block (own accuracy after
+  `CALIBRATION` and `MANUAL`, the aid's accuracy after aided blocks) and the trust questionnaire after each aided block; for a
   condition, after its second part.
 - `--pilot` (`run_task(pilot = TRUE)`): 40 calibration trials (burn-in 10,
   summary over 20) and 2 × 20 per condition (19/1 and 13/7 aid-correct per part);

@@ -131,6 +131,17 @@ class DesignTests(unittest.TestCase):
                 self.assertIn(text, slide, name)
             self.assertNotIn("explanation", " ".join(slides).lower(), name)
 
+    def test_post_block_slider_wording(self):
+        """Same wording in all four Semester 1 2027 tasks; own accuracy after manual blocks only."""
+        self.assertEqual(list(task.ACCURACY_SLIDER_ANCHORS), [
+            (0, "All incorrect"), (50, "Half correct and half incorrect\n(guessing at random)"), (100, "All correct")])
+        self.assertEqual([(i["key"], i["question"]) for i in task.SLIDER_ITEMS_MANUAL], [
+            ("perc_self_correct",
+             "For your responses, what percentage do you think were correct in the preceding block of trials?")])
+        self.assertEqual([(i["key"], i["question"]) for i in task.SLIDER_ITEMS_AUTOMATION], [
+            ("perc_auto_correct", "For the automation's recommendations, what percentage do you think were correct "
+                                  "in the preceding block of trials?")])
+
     def test_participant_titles_never_say_calibration(self):
         # Participants see the calibration block as a "MANUAL BLOCK".
         self.assertEqual(task.block_title("CALIBRATION"), "MANUAL BLOCK")

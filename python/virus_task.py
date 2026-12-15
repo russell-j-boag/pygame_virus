@@ -541,6 +541,15 @@ COLOR_TOKENS_AID = RAW_COLOR_TOKENS if TEXT_COLORING_AID_ON else {}
 
 ENABLE_POSTBLOCK_SLIDERS = True
 
+# Question, label and questionnaire wording is identical in all four Semester 1
+# 2027 tasks (confidence, complementarity, ATC and virus eye tracking). Own
+# accuracy is asked after manual blocks only (decided 2026-12-15).
+ACCURACY_SLIDER_ANCHORS = [
+    (0, "All incorrect"),
+    (50, "Half correct and half incorrect\n(guessing at random)"),
+    (100, "All correct"),
+]
+
 SLIDER_ITEMS_MANUAL = [
     {
         "key": "perc_self_correct",
@@ -552,10 +561,6 @@ SLIDER_ITEMS_AUTOMATION = [
     {
         "key": "perc_auto_correct",
         "question": "For the automation's recommendations, what percentage do you think were correct in the preceding block of trials?",
-    },
-    {
-        "key": "perc_self_correct",
-        "question": "For your responses, what percentage do you think were correct in the preceding block of trials?",
     },
 ]
 
@@ -1385,11 +1390,7 @@ def run_slider_question_screen(
     t0 = pygame.time.get_ticks()
 
     if anchors is None:
-        anchors = [
-            (0, "All incorrect"),
-            (50, "Half correct and half incorrect"),
-            (100, "All correct"),
-        ]
+        anchors = ACCURACY_SLIDER_ANCHORS
 
     value = _clamp_int(int(initial_value), 0, 100)
     dragging = False
@@ -1561,19 +1562,6 @@ def run_postblock_slider_questions(
 
     rows = []
     for i, it in enumerate(items, start=1):
-        if it["key"] == "perc_self_correct":
-            anchors = [
-                (0, "All incorrect"),
-                (50, "Half correct and half incorrect"),
-                (100, "All correct"),
-            ]
-        else:
-            anchors = [
-                (0, "All incorrect"),
-                (50, "Half correct and half incorrect"),
-                (100, "All correct"),
-            ]
-
         resp = run_slider_question_screen(
             screen=screen,
             clock=clock,
@@ -1582,7 +1570,7 @@ def run_postblock_slider_questions(
             question=it["question"],
             initial_value=50,
             min_show_ms=250,
-            anchors=anchors,
+            anchors=ACCURACY_SLIDER_ANCHORS,
         )
 
         if isinstance(resp, dict) and resp.get("quit"):

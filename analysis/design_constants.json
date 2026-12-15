@@ -106,12 +106,10 @@
   ],
   "slider_keys_by_block": {
     "AUTOMATION1": [
-      "perc_auto_correct",
-      "perc_self_correct"
+      "perc_auto_correct"
     ],
     "AUTOMATION2": [
-      "perc_auto_correct",
-      "perc_self_correct"
+      "perc_auto_correct"
     ],
     "CALIBRATION": [
       "perc_self_correct"
