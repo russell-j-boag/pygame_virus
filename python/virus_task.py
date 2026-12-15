@@ -523,6 +523,16 @@ def SP(x):  # scale padding/spacing; keeps ints
 # Base geometry
 DISH_RADIUS_BASE = 260
 DISH_CENTER_DY_BASE = 20   # dish centre sits this far below the screen centre (base px)
+
+# Response labels ("V-BLACK / Press D" left, "V-WHITE / Press J" right, or the
+# flipped meanings): two columns at the bottom of the screen, under the dish and
+# spread apart, as in pygame_virus_eye_tracking. Each column box is the widest of
+# its possible texts, so the layout does not depend on the key mapping. The
+# bottom margin is the eye-tracking task's 8 px plus the run border's width, so
+# the labels clear the border and stay in the same place when there is none.
+RESP_LABEL_BOTTOM_MARGIN_BASE = RUN_BORDER_WIDTH_BASE + 8   # label block bottom above the screen bottom (base px)
+RESP_LABEL_LINE_GAP_BASE = 3        # between "V-BLACK" and "Press D" (base px)
+RESP_LABEL_INNER_X_BASE = 120       # screen centre to each column's inner edge (base px)
 DOT_RADIUS_BASE  = 3
 N_DOTS = 3600
 DOT_ALPHA = 255  # 0–255 (lower = more transparent)
@@ -2873,70 +2883,50 @@ def fixation_cross_screen(screen, clock, ms):
         flip_display()
 
 
-def draw_trial_prompt_stacked(screen, font_small, y_pos, key_black_name: str, key_white_name: str):
+def response_label_layout(font_small):
+    """The two response-label columns: {"D": rect, "J": rect, "line_gap": px}.
+
+    D's column is always on the left and J's on the right, at the bottom of the
+    screen inside the run border, each the width of its widest possible text
+    (V-BLACK, V-WHITE, Press D, Press J), as in pygame_virus_eye_tracking.
     """
-    Bottom prompt, always laid out as:
-
-        (LEFT COLUMN)                 (RIGHT COLUMN)
-        key D meaning label           key J meaning label
-        Press D                       Press J
-
-    But the meaning (V-BLACK vs V-WHITE) + text colour (black vs white)
-    follows the participant-specific key mapping:
-      - whichever key maps to BLACK is rendered in BLACK
-      - whichever key maps to WHITE is rendered in WHITE
-    """
-
-    # Mapping from key-name -> category
-    # (key_black_name is either "D" or "J"; key_white_name is the other)
-    meaning_by_key = {
-        key_black_name: "BLACK",
-        key_white_name: "WHITE",
+    line_gap = max(1, S(RESP_LABEL_LINE_GAP_BASE))
+    col_w = max(font_small.size(t)[0] for t in ("V-BLACK", "V-WHITE", "Press D", "Press J"))
+    block_h = 2 * font_small.get_height() + line_gap
+    top = HEIGHT - S(RESP_LABEL_BOTTOM_MARGIN_BASE) - block_h
+    inner = S(RESP_LABEL_INNER_X_BASE)
+    cx = WIDTH // 2
+    return {
+        "D": pygame.Rect(cx - inner - col_w, top, col_w, block_h),
+        "J": pygame.Rect(cx + inner, top, col_w, block_h),
+        "line_gap": line_gap,
     }
 
-    def label_and_color_for_key(key_name: str):
-        cat = meaning_by_key.get(key_name, "WHITE")
-        if cat == "BLACK":
-            return "V-BLACK", BLACK
-        else:
-            return "V-WHITE", WHITE
 
-    # Fixed spatial layout: D always left, J always right
-    left_key = "D"
-    right_key = "J"
+def draw_trial_prompt_stacked(screen, font_small, key_black_name: str, key_white_name: str):
+    """
+    Response labels, always laid out as:
 
-    left_top, left_col = label_and_color_for_key(left_key)
-    right_top, right_col = label_and_color_for_key(right_key)
+        (LEFT COLUMN, key D)          (RIGHT COLUMN, key J)
+        meaning (V-BLACK / V-WHITE)   meaning
+        Press D                       Press J
 
-    left_bottom = "Press D"
-    right_bottom = "Press J"
-
-    lt_img = font_small.render(left_top, True, left_col)
-    lb_img = font_small.render(left_bottom, True, left_col)
-    rt_img = font_small.render(right_top, True, right_col)
-    rb_img = font_small.render(right_bottom, True, right_col)
-
-    col_gap = 80
-    line_gap = 4
-
-    left_w = max(lt_img.get_width(), lb_img.get_width())
-    right_w = max(rt_img.get_width(), rb_img.get_width())
-
-    total_w = left_w + col_gap + right_w
-    start_x = WIDTH // 2 - total_w // 2
-
-    y_top = y_pos
-    y_bottom = y_pos + font_small.get_height() + line_gap
-
-    # Left column (D)
-    screen.blit(lt_img, (start_x + (left_w - lt_img.get_width()) // 2, y_top))
-    screen.blit(lb_img, (start_x + (left_w - lb_img.get_width()) // 2, y_bottom))
-
-    # Right column (J)
-    right_x = start_x + left_w + col_gap
-    screen.blit(rt_img, (right_x + (right_w - rt_img.get_width()) // 2, y_top))
-    screen.blit(rb_img, (right_x + (right_w - rb_img.get_width()) // 2, y_bottom))
-
+    at the positions of response_label_layout(). The meaning (V-BLACK vs
+    V-WHITE) and the text colour (black vs white) follow the participant's key
+    mapping. Returns the layout.
+    """
+    lay = response_label_layout(font_small)
+    meaning_by_key = {key_black_name: "BLACK", key_white_name: "WHITE"}
+    for key in ("D", "J"):
+        black = meaning_by_key.get(key, "WHITE") == "BLACK"
+        colour = BLACK if black else WHITE
+        rect = lay[key]
+        top_img = font_small.render("V-BLACK" if black else "V-WHITE", True, colour)
+        bottom_img = font_small.render(f"Press {key}", True, colour)
+        screen.blit(top_img, top_img.get_rect(midtop=(rect.centerx, rect.top)))
+        screen.blit(bottom_img, bottom_img.get_rect(
+            midtop=(rect.centerx, rect.top + font_small.get_height() + lay["line_gap"])))
+    return lay
 
 def make_aid_recommendation(stimulus, aid_correct):
     """Aid label for a trial whose correctness was fixed by the run schedule."""
@@ -3284,13 +3274,7 @@ def draw_trial_frame(screen, dot_layer, dots, center, aid_payload, ui_payload, m
         pygame.draw.circle(dot_layer, (r, g, b, DOT_ALPHA), (x, y), DOT_RADIUS)
     screen.blit(dot_layer, (0, 0))
 
-    draw_trial_prompt_stacked(
-        screen,
-        fonts["small"],
-        HEIGHT - S(80),
-        key_names["black"],
-        key_names["white"],
-    )
+    draw_trial_prompt_stacked(screen, fonts["small"], key_names["black"], key_names["white"])
 
     if aid_payload["mode"] == "automation":
         draw_aid_recommendation_top_center(
