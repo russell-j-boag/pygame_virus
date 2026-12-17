@@ -5,6 +5,7 @@ import csv
 from collections import Counter
 import hashlib
 import os
+import re
 from pathlib import Path
 import random
 import shutil
@@ -733,9 +734,9 @@ class BlockAndSessionTests(unittest.TestCase):
             colour_of = {name: rgb for name, rgb in task.RUN_BORDER_COLOURS}
             self.assertEqual(fixations, [colour_of.get(r["border_colour"]) for r in rows])
             first = [i for i, x in enumerate(shown) if x[0] in ("questionnaire", "intro")][:2]
-            self.assertEqual(shown[first[0]], ("questionnaire", "ABOUT YOU"))    # before the first block
+            self.assertEqual(shown[first[0]], ("questionnaire", "TRUST IN MACHINES"))    # before the first block
             self.assertEqual([x[1] for x in shown if x[0] == "questionnaire"],
-                             ["ABOUT YOU"] + 3 * [task.TRUST_INTRO_TITLE])
+                             ["TRUST IN MACHINES"] + 3 * [task.TRUST_INTRO_TITLE])
             self.assertEqual([x[1] for x in shown if x[0] == "likert"][:6], [i["key"] for i in task.PROPENSITY_ITEMS])
             with (out / f"results_p005_{ts}_b00_POSTBLOCK_SLIDERS_ALL.csv").open() as f:
                 sliders_out = list(csv.DictReader(f))
@@ -753,7 +754,7 @@ class BlockAndSessionTests(unittest.TestCase):
 
             # A resumed launch reloads the saved calibration, does not ask the propensity items again ...
             resumed_shown = self.run_session(td, ["--pilot", "--start-block", order[3]], run_ts="20270301_120000")
-            self.assertNotIn(("questionnaire", "ABOUT YOU"), resumed_shown)
+            self.assertNotIn(("questionnaire", "TRUST IN MACHINES"), resumed_shown)
             ts2 = "20270301_120000_PILOT"
             with (out / f"results_p005_{ts2}_b00_ALL.csv").open() as f:
                 resumed = list(csv.DictReader(f))
@@ -839,7 +840,7 @@ class BlockAndSessionTests(unittest.TestCase):
     def test_propensity_questionnaire_is_separate_and_asked_once(self):
         with tempfile.TemporaryDirectory() as td:
             shown = self.run_session(td, ["--propensity"], pid=7)
-            self.assertEqual(shown, [("questionnaire", "ABOUT YOU")]
+            self.assertEqual(shown, [("questionnaire", "TRUST IN MACHINES")]
                              + [("likert", item["key"]) for item in task.PROPENSITY_ITEMS])
             (name, rows), = self.read_propensity(td)
             self.assertEqual(name, "results_p007_20270301_100000_PROPENSITY.csv")
@@ -854,7 +855,7 @@ class BlockAndSessionTests(unittest.TestCase):
             self.assertEqual({r["pilot"] for r in rows}, {"0"})
 
             # A pilot session does not count the non-pilot answers ...
-            asked = ("questionnaire", "ABOUT YOU")
+            asked = ("questionnaire", "TRUST IN MACHINES")
             self.assertIn(asked, self.run_session(td, ["--pilot"], pid=7, run_ts="20270301_110000"))
             # ... but does not ask twice, and single blocks never ask.
             first = task.counterbalance_allocation_for_participant(7)["block_order"][0]
@@ -1184,9 +1185,24 @@ class DesignAndImportTests(unittest.TestCase):
             ("perc_auto_correct", "For the automation's recommendations, what percentage do you think were correct "
                                   "in the preceding block of trials?"),
             ("perc_auto_correct_blue", "For the automation's recommendations, what percentage do you think were "
-                                       "correct in the blue runs of the preceding block of trials?"),
+                                       "correct on the blue trials of the preceding block?"),
             ("perc_auto_correct_orange", "For the automation's recommendations, what percentage do you think were "
-                                         "correct in the orange runs of the preceding block of trials?")])
+                                         "correct on the orange trials of the preceding block?")])
+
+    def test_post_block_slider_emphasis(self):
+        """Owner word in italics; the trials' colour word bold in its border colour. Saved text stays plain."""
+        styles = {i["key"]: task.slider_word_styles(i) for i in task.SLIDER_ITEMS_MANUAL + task.SLIDER_ITEMS_AIDED}
+        italic = {"italic": True}
+        self.assertEqual(styles, {
+            "perc_self_correct": {"your": italic},
+            "perc_auto_correct": {"automation's": italic},
+            "perc_auto_correct_blue": {"automation's": italic, "blue": {"bold": True, "colour": (86, 180, 233)}},
+            "perc_auto_correct_orange": {"automation's": italic, "orange": {"bold": True, "colour": (213, 94, 0)}},
+        })
+        for item in task.SLIDER_ITEMS_MANUAL + task.SLIDER_ITEMS_AIDED:
+            words = [task.split_token_word_punct(t)[0] for t in item["question"].split()]
+            for word in task.slider_word_styles(item):
+                self.assertEqual(words.count(word), 1, (item["key"], word))
 
     def test_participants_are_not_told_about_calibration_conditions_or_difficulty(self):
         import instructions
@@ -1199,7 +1215,15 @@ class DesignAndImportTests(unittest.TestCase):
             texts.append(task.block_title(name))
         for slide in instructions.SLIDES:
             texts += [slide.get("title", ""), slide.get("body", "")]
+        texts += list(instructions.BORDER_CALLOUT)
+        self.assertEqual(task.run_start_lines(task.run_config(session_block(1, 2), 3))[0], "TRIALS 101\u2013150 OF 400")
+        for pilot in (False, True):
+            cfg = session_block(1, 2, pilot=pilot)
+            for run_idx in range(1, cfg["N_RUNS"] + 1):
+                texts += task.run_start_lines(task.run_config(cfg, run_idx))
         for text in texts:
+            # Participants hear about trials and blocks only, never "runs".
+            self.assertIsNone(re.search(r"\bruns?\b", text, re.IGNORECASE), text)
             for word in ("calibrat", "staircase", "shared", "independent", "complementary", "easy", "easier",
                          "hard ", "harder", "yellow", "65%", "95%", "80%"):
                 if text in [i["question"] for i in task.PROPENSITY_ITEMS] and word == "easy":

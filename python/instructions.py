@@ -52,8 +52,10 @@ RUN_BORDER_COLOURS = (
     ("skyblue", (86, 180, 233)),
     ("vermillion", (213, 94, 0)),
 )
-# Names participants see on the runs slide (vermillion looks orange).
+# Names participants see on the border slide (vermillion looks orange).
 RUN_BORDER_LABELS = {"skyblue": "Blue", "vermillion": "Orange"}
+# Callout on the example display. Participants are told about trials and blocks, never "runs".
+BORDER_CALLOUT = ("Border colour", "Shows whether this is a blue or an orange trial")
 RUN_BORDER_WIDTH_BASE = 14
 # Response labels: same layout as virus_task.py (tests/test_display_timing.py checks they match)
 RESP_LABEL_BOTTOM_MARGIN_BASE = RUN_BORDER_WIDTH_BASE + 8   # = virus_task.RESP_LABEL_BOTTOM_MARGIN_BASE
@@ -168,11 +170,11 @@ SLIDES = [
     },
     {
         "kind": "run_border_swatches",
-        "title": "BLUE AND ORANGE RUNS",
+        "title": "BLUE AND ORANGE TRIALS",
         "body": (
-            "Trials come in short runs. A blue or orange border shows which type of run you are in. "
-            "The samples in blue and orange runs differ in how difficult they are. "
-            "The automation's accuracy may also differ between blue and orange runs, "
+            "Each trial has a blue or orange border. "
+            "The samples on blue and orange trials differ in how difficult they are. "
+            "The automation's accuracy may also differ between blue and orange trials, "
             "and this may change from block to block."
         ),
     },
@@ -779,8 +781,7 @@ def draw_example_task_slide(
         
     elif callout == "border":
         draw_run_border(screen, RUN_BORDER_COLOURS[0][1])
-        border_title = "Run border"
-        border_body = "The border colour shows which type of run you are in"
+        border_title, border_body = BORDER_CALLOUT
         bw, bh = measure_callout_box(border_title, border_body, callout_title_font, callout_body_font)
         rect_border = pygame.Rect(WIDTH - S(60) - bw, HEIGHT // 2 - bh // 2, bw, bh)
         draw_callout_box(

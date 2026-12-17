@@ -333,12 +333,13 @@ BLOCKS = [
 ] + [_condition_block(name) for name in MAIN_BLOCK_NAMES]
 SESSION_BLOCK_NAMES = ("CALIBRATION",) + MAIN_BLOCK_NAMES
 
-_RUNS_TEXT = (
-    "Trials come in short runs. A blue or orange border shows which type of run you are in. "
-    "The samples in blue and orange runs differ in how difficult they are."
+# Participants are told about trials and blocks only, never "runs" (user, 2026-12-18).
+_BORDER_TEXT = (
+    "Each trial has a blue or orange border. "
+    "The samples on blue and orange trials differ in how difficult they are."
 )
-_AID_RUNS_TEXT = (
-    "The automation's accuracy may also differ between blue and orange runs, "
+_AID_BORDER_TEXT = (
+    "The automation's accuracy may also differ between blue and orange trials, "
     "and this may change from block to block."
 )
 
@@ -348,7 +349,7 @@ BLOCK_INSTRUCTIONS = {
         "title": "MANUAL BLOCK",
         "slides": [
             "You will now complete your first block of trials. There is no decision aid in this block, "
-            "and no blue or orange runs.\n\n"
+            "and no blue or orange border.\n\n"
             "You have 5 seconds to respond on each trial.",
         ],
     },
@@ -357,7 +358,7 @@ BLOCK_INSTRUCTIONS = {
         "slides": [
             "In this block, there is no advice shown at the top of the display.\n"
             "There is simply a string '#####', which you should ignore.",
-            _RUNS_TEXT,
+            _BORDER_TEXT,
         ],
     },
     "AIDED": {
@@ -377,14 +378,14 @@ BLOCK_INSTRUCTIONS = {
                 "Remember that deciding whether a sample is V-BLACK or V-WHITE "
                 "is your responsibility."
             ),
-            f"{_RUNS_TEXT}\n\n{_AID_RUNS_TEXT}",
+            f"{_BORDER_TEXT}\n\n{_AID_BORDER_TEXT}",
         ],
     },
     "AIDED_AGAIN": {                   # second and third aided blocks of a session
         "title": "AUTOMATED DECISION AID",
         "slides": [
             "In this block, you will again be assisted by the automated decision aid.\n\n"
-            f"{_RUNS_TEXT}\n\n{_AID_RUNS_TEXT}",
+            f"{_BORDER_TEXT}\n\n{_AID_BORDER_TEXT}",
         ],
     },
 }
@@ -651,27 +652,42 @@ SLIDER_ITEMS_MANUAL = [
     {
         "key": "perc_self_correct",
         "question": "For your responses, what percentage do you think were correct in the preceding block of trials?",
+        "italic": ("your",),
     },
 ]
 
 # The last two items show whether the participant noticed where the aid errs.
 # `border_colour` names the runs an item asks about (blank for the whole block).
+# On screen, the words in `italic` are in italics and the trials' colour word is
+# bold in its border colour (slider_word_styles); `question` is saved as plain text.
 SLIDER_ITEMS_AIDED = [
     {
         "key": "perc_auto_correct",
         "question": "For the automation's recommendations, what percentage do you think were correct in the preceding block of trials?",
+        "italic": ("automation's",),
     },
     {
         "key": "perc_auto_correct_blue",
-        "question": "For the automation's recommendations, what percentage do you think were correct in the blue runs of the preceding block of trials?",
+        "question": "For the automation's recommendations, what percentage do you think were correct on the blue trials of the preceding block?",
+        "italic": ("automation's",),
         "border_colour": "skyblue",
     },
     {
         "key": "perc_auto_correct_orange",
-        "question": "For the automation's recommendations, what percentage do you think were correct in the orange runs of the preceding block of trials?",
+        "question": "For the automation's recommendations, what percentage do you think were correct on the orange trials of the preceding block?",
+        "italic": ("automation's",),
         "border_colour": "vermillion",
     },
 ]
+
+
+def slider_word_styles(item):
+    """Words of a slider question drawn in another style: word -> {"italic"/"bold": True, "colour": rgb}."""
+    styles = {word: {"italic": True} for word in item.get("italic", ())}
+    colour_name = item.get("border_colour")
+    if colour_name:
+        styles[RUN_BORDER_LABELS[colour_name]] = {"bold": True, "colour": dict(RUN_BORDER_COLOURS)[colour_name]}
+    return styles
 
 # ---------------- Questionnaire settings ---------------------------------
 
@@ -738,7 +754,7 @@ PROPENSITY_ITEMS = [
     {"key": "ptt_little_knowledge", "reverse": False,
      "question": "I am likely to trust a machine even when I have little knowledge about it."},
 ]
-PROPENSITY_INTRO_TITLE = "ABOUT YOU"
+PROPENSITY_INTRO_TITLE = "TRUST IN MACHINES"
 PROPENSITY_INTRO_BODY = (
     "Before you begin, please tell us how you feel about machines in general. "
     "For each item, the scale ranges from strongly disagree to strongly agree. "
@@ -1121,14 +1137,38 @@ def load_font(font_filename, size):
         return pygame.font.Font(path, size)
     return pygame.font.SysFont("arial", size)
 
-def _wrap_words_to_width(words, font, max_width):
+def body_word_fonts(word_styles):
+    """Word -> (font, colour) at body size for draw_rich_text_centered, from slider_word_styles()."""
+    size = max(10, S(FONT_BODY_BASE))
+    word_fonts = {}
+    for word, style in (word_styles or {}).items():
+        styled = load_font(FONT_BOLD if style.get("bold") else FONT_LIGHT, size)
+        styled.italic = bool(style.get("italic"))
+        word_fonts[word] = (styled, style.get("colour"))
+    return word_fonts
+
+def _word_width(word, font):
+    """Advance width of a word. An italic word's slant overhangs into the next space, as in real italics."""
+    if not font.italic:
+        return font.size(word)[0]
+    font.italic = False
+    width = font.size(word)[0]
+    font.italic = True
+    return width
+
+def _token_width(token, font, word_fonts):
+    word, punct = split_token_word_punct(token)
+    word_font = word_fonts.get(word, (font, None))[0]
+    return (_word_width(word, word_font) if word else 0) + (font.size(punct)[0] if punct else 0)
+
+def _wrap_words_to_width(words, font, max_width, word_fonts=None):
     space_w = font.size(" ")[0]
     lines = []
     current = []
     current_w = 0
 
     for word in words:
-        w = font.size(word)[0]
+        w = _token_width(word, font, word_fonts) if word_fonts else font.size(word)[0]
         if not current:
             current = [word]
             current_w = w
@@ -1145,7 +1185,7 @@ def _wrap_words_to_width(words, font, max_width):
         lines.append(current)
     return lines
 
-def layout_rich_text_blocks(text, font, max_width):
+def layout_rich_text_blocks(text, font, max_width, word_fonts=None):
     raw_lines = text.split("\n")
     laid_out = []
 
@@ -1155,7 +1195,7 @@ def layout_rich_text_blocks(text, font, max_width):
             continue
 
         tokens = raw.split(" ")
-        wrapped = _wrap_words_to_width(tokens, font, max_width=max_width)
+        wrapped = _wrap_words_to_width(tokens, font, max_width=max_width, word_fonts=word_fonts)
         laid_out.extend(wrapped)
 
     return laid_out
@@ -1237,15 +1277,19 @@ def draw_rich_text_centered(
     blank_spacing=16,
     color_tokens=None,
     vert_center=True,
+    word_fonts=None,
 ):
+    """word_fonts maps a word to (font, colour) to draw it in another font; colour None keeps the usual colour."""
     if color_tokens is None:
         color_tokens = {}
+    if word_fonts is None:
+        word_fonts = {}
 
     x, y, w, h = rect
     cx = x + w // 2
     line_h = font.get_height()
 
-    items = layout_rich_text_blocks(text, font, max_width=w)
+    items = layout_rich_text_blocks(text, font, max_width=w, word_fonts=word_fonts)
     total_h = measure_rich_block_height(items, font, line_spacing=line_spacing, blank_spacing=blank_spacing)
     start_y = y + (h - total_h) // 2 if vert_center else y
 
@@ -1257,12 +1301,7 @@ def draw_rich_text_centered(
             yy += blank_spacing
             continue
 
-        token_widths = []
-        for tok in it:
-            word, punct = split_token_word_punct(tok)
-            w_word = font.size(word)[0] if word else 0
-            w_punct = font.size(punct)[0] if punct else 0
-            token_widths.append(w_word + w_punct)
+        token_widths = [_token_width(tok, font, word_fonts) for tok in it]
 
         line_w = sum(token_widths) + space_w * (len(it) - 1)
         xx = cx - line_w // 2
@@ -1271,10 +1310,12 @@ def draw_rich_text_centered(
             word, punct = split_token_word_punct(tok)
 
             if word:
-                col_word = color_tokens.get(word, base_color)
-                img_word = font.render(word, True, col_word)
-                surface.blit(img_word, (xx, yy))
-                xx += img_word.get_width()
+                word_font, word_colour = word_fonts.get(word, (font, None))
+                col_word = word_colour or color_tokens.get(word, base_color)
+                img_word = word_font.render(word, True, col_word)
+                # On the line's baseline (Roboto Bold rises higher than Light).
+                surface.blit(img_word, (xx, yy + font.get_ascent() - word_font.get_ascent()))
+                xx += _word_width(word, word_font)
 
             if punct:
                 img_p = font.render(punct, True, base_color)
@@ -1466,6 +1507,7 @@ def run_slider_question_screen(
     initial_value: int = 50,
     min_show_ms: int = 250,
     anchors=None,
+    word_styles=None,
 ):
     """
     One-screen slider question:
@@ -1479,6 +1521,7 @@ def run_slider_question_screen(
 
     if anchors is None:
         anchors = ACCURACY_SLIDER_ANCHORS
+    word_fonts = body_word_fonts(word_styles)
 
     value = _clamp_int(int(initial_value), 0, 100)
     dragging = False
@@ -1563,6 +1606,7 @@ def run_slider_question_screen(
             line_spacing=S(10),
             blank_spacing=S(18),
             vert_center=True,
+            word_fonts=word_fonts,
         )
 
         # Current value label
@@ -1670,6 +1714,7 @@ def run_postblock_slider_questions(
             initial_value=50,
             min_show_ms=250,
             anchors=ACCURACY_SLIDER_ANCHORS,
+            word_styles=slider_word_styles(it),
         )
 
         if isinstance(resp, dict) and resp.get("quit"):
@@ -2229,12 +2274,19 @@ def draw_begin_block_screen_state(screen, font_body, block_cfg):
     )
 
 
+def run_start_lines(run_cfg):
+    """Text of the screen before each run: the block's trial range, since participants never see "run"."""
+    n_run = run_cfg["RUN_N_TRIALS"]
+    first = (run_cfg["RUN_IDX"] - 1) * n_run + 1
+    return [f"TRIALS {first}\u2013{first + n_run - 1} OF {run_cfg['N_RUNS'] * n_run}", "Press any key to continue"]
+
+
 def draw_run_start_screen_state(screen, font_body, run_cfg):
-    """Run counter shown before each run of a condition; flip_display() adds the run's border."""
+    """Trial range shown before each run of a condition; flip_display() adds the run's border."""
     screen.fill(BG_INSTRUCTIONS)
     draw_center_lines(
         screen,
-        [f"RUN {run_cfg['RUN_IDX']} OF {run_cfg['N_RUNS']}", "Press any key to continue"],
+        run_start_lines(run_cfg),
         font_body,
         WHITE,
         rect=(0, 0, WIDTH, HEIGHT),
@@ -2471,6 +2523,7 @@ def draw_slider_question_screen_state(
     anchors=None,
     slider_moved=False,
     button_enabled=False,
+    word_styles=None,
 ):
     if anchors is None:
         anchors = ACCURACY_SLIDER_ANCHORS
@@ -2510,6 +2563,7 @@ def draw_slider_question_screen_state(
         line_spacing=S(10),
         blank_spacing=S(18),
         vert_center=True,
+        word_fonts=body_word_fonts(word_styles),
     )
 
     val_txt = f"{value}%"
@@ -3231,7 +3285,7 @@ def show_block_intro(screen, clock, fonts, block_cfg, key_black_name, key_white_
 
 
 def show_run_start(screen, clock, fonts, run_cfg):
-    """Switch to the run's border and show the run counter until a key is pressed."""
+    """Switch to the run's border and show its trial range until a key is pressed."""
     set_active_border(run_cfg["BORDER_COLOUR"])
     draw_run_start_screen_state(screen, fonts["body"], run_cfg)
     flip_display()

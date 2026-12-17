@@ -340,6 +340,7 @@ def render_block(writer, surface, fonts, keymap, block_cfg, feedback_idx, all_ru
             initial_value=50,
             slider_moved=False,
             button_enabled=False,
+            word_styles=task.slider_word_styles(item),
         )
         writer.save(surface, f"{prefix}_postblock_slider_{item_idx:02d}_{item['key']}")
 
