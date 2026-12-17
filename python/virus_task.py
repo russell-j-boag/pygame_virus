@@ -554,15 +554,23 @@ SLIDER_ITEMS_MANUAL = [
     {
         "key": "perc_self_correct",
         "question": "For your responses, what percentage do you think were correct in the preceding block of trials?",
+        "italic": ("your",),
     },
 ]
 
+# On screen, the words in `italic` are in italics (slider_word_styles); `question` is saved as plain text.
 SLIDER_ITEMS_AUTOMATION = [
     {
         "key": "perc_auto_correct",
         "question": "For the automation's recommendations, what percentage do you think were correct in the preceding block of trials?",
+        "italic": ("automation's",),
     },
 ]
+
+
+def slider_word_styles(item):
+    """Words of a slider question drawn in another style: word -> {"italic": True}."""
+    return {word: {"italic": True} for word in item.get("italic", ())}
 
 # ---------------- Questionnaire settings ---------------------------------
 
@@ -967,14 +975,38 @@ def load_font(font_filename, size):
         return pygame.font.Font(path, size)
     return pygame.font.SysFont("arial", size)
 
-def _wrap_words_to_width(words, font, max_width):
+def body_word_fonts(word_styles):
+    """Word -> (font, colour) at body size for draw_rich_text_centered, from slider_word_styles()."""
+    size = max(10, S(FONT_BODY_BASE))
+    word_fonts = {}
+    for word, style in (word_styles or {}).items():
+        styled = load_font(FONT_BOLD if style.get("bold") else FONT_LIGHT, size)
+        styled.italic = bool(style.get("italic"))
+        word_fonts[word] = (styled, style.get("colour"))
+    return word_fonts
+
+def _word_width(word, font):
+    """Advance width of a word. An italic word's slant overhangs into the next space, as in real italics."""
+    if not font.italic:
+        return font.size(word)[0]
+    font.italic = False
+    width = font.size(word)[0]
+    font.italic = True
+    return width
+
+def _token_width(token, font, word_fonts):
+    word, punct = split_token_word_punct(token)
+    word_font = word_fonts.get(word, (font, None))[0]
+    return (_word_width(word, word_font) if word else 0) + (font.size(punct)[0] if punct else 0)
+
+def _wrap_words_to_width(words, font, max_width, word_fonts=None):
     space_w = font.size(" ")[0]
     lines = []
     current = []
     current_w = 0
 
     for word in words:
-        w = font.size(word)[0]
+        w = _token_width(word, font, word_fonts) if word_fonts else font.size(word)[0]
         if not current:
             current = [word]
             current_w = w
@@ -991,7 +1023,7 @@ def _wrap_words_to_width(words, font, max_width):
         lines.append(current)
     return lines
 
-def layout_rich_text_blocks(text, font, max_width):
+def layout_rich_text_blocks(text, font, max_width, word_fonts=None):
     raw_lines = text.split("\n")
     laid_out = []
 
@@ -1001,7 +1033,7 @@ def layout_rich_text_blocks(text, font, max_width):
             continue
 
         tokens = raw.split(" ")
-        wrapped = _wrap_words_to_width(tokens, font, max_width=max_width)
+        wrapped = _wrap_words_to_width(tokens, font, max_width=max_width, word_fonts=word_fonts)
         laid_out.extend(wrapped)
 
     return laid_out
@@ -1083,15 +1115,19 @@ def draw_rich_text_centered(
     blank_spacing=16,
     color_tokens=None,
     vert_center=True,
+    word_fonts=None,
 ):
+    """word_fonts maps a word to (font, colour) to draw it in another font; colour None keeps the usual colour."""
     if color_tokens is None:
         color_tokens = {}
+    if word_fonts is None:
+        word_fonts = {}
 
     x, y, w, h = rect
     cx = x + w // 2
     line_h = font.get_height()
 
-    items = layout_rich_text_blocks(text, font, max_width=w)
+    items = layout_rich_text_blocks(text, font, max_width=w, word_fonts=word_fonts)
     total_h = measure_rich_block_height(items, font, line_spacing=line_spacing, blank_spacing=blank_spacing)
     start_y = y + (h - total_h) // 2 if vert_center else y
 
@@ -1103,12 +1139,7 @@ def draw_rich_text_centered(
             yy += blank_spacing
             continue
 
-        token_widths = []
-        for tok in it:
-            word, punct = split_token_word_punct(tok)
-            w_word = font.size(word)[0] if word else 0
-            w_punct = font.size(punct)[0] if punct else 0
-            token_widths.append(w_word + w_punct)
+        token_widths = [_token_width(tok, font, word_fonts) for tok in it]
 
         line_w = sum(token_widths) + space_w * (len(it) - 1)
         xx = cx - line_w // 2
@@ -1117,10 +1148,12 @@ def draw_rich_text_centered(
             word, punct = split_token_word_punct(tok)
 
             if word:
-                col_word = color_tokens.get(word, base_color)
-                img_word = font.render(word, True, col_word)
-                surface.blit(img_word, (xx, yy))
-                xx += img_word.get_width()
+                word_font, word_colour = word_fonts.get(word, (font, None))
+                col_word = word_colour or color_tokens.get(word, base_color)
+                img_word = word_font.render(word, True, col_word)
+                # On the line's baseline (Roboto Bold rises higher than Light).
+                surface.blit(img_word, (xx, yy + font.get_ascent() - word_font.get_ascent()))
+                xx += _word_width(word, word_font)
 
             if punct:
                 img_p = font.render(punct, True, base_color)
@@ -1378,6 +1411,7 @@ def run_slider_question_screen(
     initial_value: int = 50,
     min_show_ms: int = 250,
     anchors=None,
+    word_styles=None,
 ):
     """
     One-screen slider question:
@@ -1391,6 +1425,7 @@ def run_slider_question_screen(
 
     if anchors is None:
         anchors = ACCURACY_SLIDER_ANCHORS
+    word_fonts = body_word_fonts(word_styles)
 
     value = _clamp_int(int(initial_value), 0, 100)
     dragging = False
@@ -1475,6 +1510,7 @@ def run_slider_question_screen(
             line_spacing=S(10),
             blank_spacing=S(18),
             vert_center=True,
+            word_fonts=word_fonts,
         )
 
         # Current value label
@@ -1571,6 +1607,7 @@ def run_postblock_slider_questions(
             initial_value=50,
             min_show_ms=250,
             anchors=ACCURACY_SLIDER_ANCHORS,
+            word_styles=slider_word_styles(it),
         )
 
         if isinstance(resp, dict) and resp.get("quit"):

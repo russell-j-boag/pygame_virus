@@ -142,6 +142,16 @@ class DesignTests(unittest.TestCase):
             ("perc_auto_correct", "For the automation's recommendations, what percentage do you think were correct "
                                   "in the preceding block of trials?")])
 
+    def test_post_block_slider_italics(self):
+        """Same in all four tasks: "your" and "automation's" in italics on screen; saved text stays plain."""
+        styles = {i["key"]: task.slider_word_styles(i) for i in task.SLIDER_ITEMS_MANUAL + task.SLIDER_ITEMS_AUTOMATION}
+        self.assertEqual(styles, {"perc_self_correct": {"your": {"italic": True}},
+                                  "perc_auto_correct": {"automation's": {"italic": True}}})
+        for item in task.SLIDER_ITEMS_MANUAL + task.SLIDER_ITEMS_AUTOMATION:
+            words = [task.split_token_word_punct(t)[0] for t in item["question"].split()]
+            for word in task.slider_word_styles(item):
+                self.assertEqual(words.count(word), 1, (item["key"], word))
+
     def test_participant_titles_never_say_calibration(self):
         # Participants see the calibration block as a "MANUAL BLOCK".
         self.assertEqual(task.block_title("CALIBRATION"), "MANUAL BLOCK")
